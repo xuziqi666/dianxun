@@ -1,49 +1,53 @@
-import re
-
-# import pyperclip
 import pyautogui
 from Event.Event import Event
 from loguru import logger
 
-SW, SH = pyautogui.size()
+
+def get_screen_size():
+    size = pyautogui.size()
+    return int(size[0]), int(size[1])
+
+
+def is_multiple_monitor():
+    return False
+
+
+SW, SH = get_screen_size()
 
 
 class UniversalEvent(Event):
-    # 改变坐标
-    # pos 为包含横纵坐标的元组
-    # 值为int型:绝对坐标
-    # 值为float型:相对坐标
+    # pos 为包含横纵坐标的元组；int 为绝对坐标，float 为相对坐标
     def changepos(self, pos: tuple):
         if self.event_type == 'EM':
+            sw, sh = get_screen_size()
             x, y = pos
             if isinstance(x, int):
                 self.action[0] = x
             else:
-                self.action[0] = int(x * SW)
+                self.action[0] = int(x * sw)
             if isinstance(y, int):
                 self.action[1] = y
             else:
-                self.action[1] = int(y * SH)
+                self.action[1] = int(y * sh)
 
     def execute(self, thd=None):
         self.sleep(thd)
 
         if self.event_type == 'EM':
+            sw, sh = get_screen_size()
             x, y = self.action
-            # 兼容旧版的绝对坐标
             if isinstance(x, str) and x.endswith('%'):
                 x = float(x[:-1])
             if isinstance(y, str) and y.endswith('%'):
                 y = float(y[:-1])
 
             if self.action == [-1, -1]:
-                # 约定 [-1, -1] 表示鼠标保持原位置不动
                 pass
             else:
                 if not isinstance(x, int):
-                    x = int(x * SW)
+                    x = int(x * sw)
                 if not isinstance(y, int):
-                    y = int(y * SH)
+                    y = int(y * sh)
                 pyautogui.moveTo(x, y)
 
             if self.action_type == 'mouse left down':
@@ -75,19 +79,10 @@ class UniversalEvent(Event):
             elif self.action_type == 'key up':
                 pyautogui.keyUp(key_name)
             else:
-                logger.warning('Unknown keyboard event:', self.action_type)
+                logger.warning('Unknown keyboard event: %s' % self.action_type)
 
         elif self.event_type == 'EX':
             if self.action_type == 'input':
-                text = self.action
-                # pyperclip.copy(text)
-
-                pyautogui.write(text)
-                # Ctrl+V
-                # keyboardctl.press('ctrl')
-                # keyboardctl.press('v')
-                # keyboardctl.release('v')
-                # keyboardctl.release('ctrl')
+                pyautogui.write(self.action)
             else:
                 logger.warning('Unknown extra event:%s' % self.action_type)
-

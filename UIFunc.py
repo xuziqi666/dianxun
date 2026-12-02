@@ -4,12 +4,13 @@ import copy
 import datetime
 from pathlib import Path
 import sys
+import threading
 from dataclasses import asdict, replace
 
 import json5
 from loguru import logger
 from PySide6.QtCore import Qt, QSettings, QSignalBlocker, QSize, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QSoundEffect
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -19,15 +20,25 @@ from PySide6.QtWidgets import (
 )
 
 import Recorder
-from Event import ScriptEvent, flag_multiplemonitor
+from Event import ScriptEvent, is_multiple_monitor
 from Plugin.Manager import PluginManager
 from UIWorkbench import (FloatingControlWindow, PointRow, WORKBENCH_STYLE,
                          build_workbench, button, field, icon, label)
 from Util.Global import State
-from Util.MultiClickClass import ClickPoint, MultiClickClass, execute_click
+from Util.Keys import canonical_combo, format_key_combo
+from Util.MultiClickClass import ClickPoint, MultiClickClass, ResolvedRunPlan, describe_point_action, execute_click
 from Util.Profiles import normalize_point, normalize_profile
+from Util.ProfileStore import ProfileStore, normalize_variable_hotkeys, normalize_variable_presets
+from Util.Rules import normalize_rules, normalize_variables, resolve_scene, sample_environment
 from Util.RunScriptClass import RunScriptClass
-from Util.Screen import PickPointOverlay, PointMarkerOverlay, logical_to_physical
+from Util.SceneRulesDialog import SceneRulesDialog
+from Util.Screen import PickPointOverlay, PickWindowOverlay, PointMarkerOverlay, logical_to_physical
+from Util.ScriptManagerDialog import ScriptManagerDialog
+from Util.Updater import (
+    APP_VERSION, LATEST_RELEASE_API, RELEASES_PAGE_URL, UpdateCheckThread,
+    UpdateInfo, is_newer_version,
+)
+from Util.WindowTarget import CoordinateMapper
 
 
 def to_abs_path(*paths):
@@ -57,6 +68,17 @@ class UIFunc(QMainWindow):
         self.data_dir = Path(data_dir) if data_dir is not None else Path(to_abs_path())
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.config = QSettings(str(self.data_dir / "config.ini"), QSettings.IniFormat)
+        self.store = ProfileStore(self.data_dir, self.config)
+        self._state_lock = threading.RLock()
+        self.environment_sampler = None
+        self.scene_rules_dialog = None
+        self.running_profile_name = ""
+        self.running_rule_name = ""
+        self._running_active_row = -1
+        self._bound_hwnds = {}
+        self._update_thread = None
+        self._pending_update = None
+        self._manual_update_check = False
         self.state = State.IDLE
         self.closing = False
         self.runthread = None
@@ -68,7 +90,6 @@ class UIFunc(QMainWindow):
         self._picking_restore_float = False
         self._selected_row = -1
         self._populating = False
-        self._history = []
         self._logs = []
         self._keys_down = set()
         self._consumed_keys = set()
@@ -118,6 +139,8 @@ class UIFunc(QMainWindow):
         self._runtime_timer.setInterval(200)
         self._runtime_timer.timeout.connect(self._tick_runtime)
         self._runtime_timer.start()
+        if enable_hooks and self._auto_check_update_enabled():
+            QTimer.singleShot(1800, lambda: self.check_for_updates(manual=False))
 
     def _configure_logging(self):
         log_dir = self.data_dir / "logs"
@@ -128,12 +151,14 @@ class UIFunc(QMainWindow):
     def _connect_workbench(self):
         self.profile_list_widget.currentItemChanged.connect(self._on_profile_item_changed)
         self.point_list_widget.currentRowChanged.connect(self._on_workbench_point_selected)
+        self.point_list_widget.orderChanged.connect(self.reorder_click_points)
         self.bt_profile_new.clicked.connect(self.new_multiclick_profile)
         self.bt_profile_import.clicked.connect(self.import_multiclick_profile)
         self.bt_workbench_export.clicked.connect(self.export_multiclick_profile)
         self.bt_multiclick_pick.clicked.connect(self.pick_click_point)
         self.bt_empty_add.clicked.connect(self.pick_click_point)
         self.bt_multiclick_mark.clicked.connect(self.show_point_markers)
+        self.bt_repick_point.clicked.connect(self.repick_click_point)
         self.bt_inspector_test.clicked.connect(self.test_selected_click_point)
         self.bt_point_up.clicked.connect(lambda: self.move_click_point(-1))
         self.bt_point_down.clicked.connect(lambda: self.move_click_point(1))
@@ -142,8 +167,10 @@ class UIFunc(QMainWindow):
         self.bt_undo.clicked.connect(self.undo_multiclick_edit)
         self.bt_multiclick_start.clicked.connect(self.toggle_multiclick_start)
         self.bt_multiclick_stop.clicked.connect(self.stop_multiclick)
+        self.bt_update_notice.clicked.connect(self.show_update_dialog)
         self.bt_workbench_log.clicked.connect(self.show_multiclick_log)
         self.bt_workbench_float.clicked.connect(self.toggle_float_panel)
+        self.bt_scene_rules.clicked.connect(self.show_scene_rules)
         self.bt_script_page.clicked.connect(lambda: self.show_page(1))
         self.bt_settings.clicked.connect(self.show_run_settings)
         self.bt_run_options.clicked.connect(self.show_run_settings)
@@ -151,14 +178,28 @@ class UIFunc(QMainWindow):
         self.choice_multiclick_mode.activated.connect(self._change_mode)
         self.choice_run_limit.activated.connect(self._change_limit_type)
         self.spin_run_limit.editingFinished.connect(self._change_limit_value)
+        self.choice_coord_mode.activated.connect(self._change_coord_mode)
+        self.bt_pick_window.clicked.connect(self.pick_target_window)
+        self.check_auto_switch.clicked.connect(self._toggle_auto_switch)
+        self.side_var_key.activated.connect(self._on_sidebar_var_key_changed)
+        self.side_var_val.activated.connect(self._on_sidebar_var_val_committed)
+        if self.side_var_val.lineEdit():
+            self.side_var_val.lineEdit().editingFinished.connect(self._on_sidebar_var_val_committed)
         for control in (self.edit_point_name, self.spin_point_x, self.spin_point_y,
-                        self.spin_point_min, self.spin_point_max):
+                        self.spin_point_min, self.spin_point_max,
+                        self.spin_point_jitter, self.spin_point_hold,
+                        self.spin_wheel_steps, self.edit_point_text):
             control.editingFinished.connect(self._apply_inspector_edits)
+        self.choice_point_action_kind.activated.connect(self._on_action_kind_changed)
         self.choice_point_button.activated.connect(self._apply_inspector_edits)
         self.choice_point_type.activated.connect(self._apply_inspector_edits)
+        self.choice_wheel_dir.activated.connect(self._apply_inspector_edits)
+        self.choice_point_script.activated.connect(self._apply_inspector_edits)
+        self.edit_point_key.comboCaptured.connect(self._apply_inspector_edits)
 
         self.profile_menu = QMenu(self)
-        for text, method in (("重命名方案", self.rename_multiclick_profile),
+        for text, method in (("复制方案", self.duplicate_current_multiclick_profile),
+                             ("重命名方案", self.rename_multiclick_profile),
                              ("保存方案", self.save_current_multiclick_profile),
                              ("导出方案…", self.export_multiclick_profile),
                              ("删除方案", self.delete_current_multiclick_profile)):
@@ -168,6 +209,15 @@ class UIFunc(QMainWindow):
         point_menu.addAction("连续采点", self.start_stream_pick_points)
         point_menu.addAction("添加鼠标当前位置", self.add_current_click_point)
         point_menu.addAction("重新拾取选中点位", self.repick_click_point)
+        point_menu.addSeparator()
+        point_menu.addAction("添加键盘按键动作", lambda: self.add_non_click_action("key"))
+        point_menu.addAction("添加鼠标滚轮动作", lambda: self.add_non_click_action("wheel"))
+        point_menu.addAction("添加文本输入动作", lambda: self.add_non_click_action("text"))
+        point_menu.addAction("添加运行脚本动作", lambda: self.add_non_click_action("script"))
+        point_menu.addSeparator()
+        point_menu.addAction("全部启用点位", lambda: self.set_all_points_enabled(True))
+        point_menu.addAction("全部停用点位", lambda: self.set_all_points_enabled(False))
+        point_menu.addAction("批量修改间隔与拟真…", self.show_batch_edit_dialog)
         self.bt_point_more.setMenu(point_menu)
         self._shortcuts = []
         for keys, method in (("Ctrl+S", self.save_current_multiclick_profile),
@@ -300,6 +350,22 @@ class UIFunc(QMainWindow):
         self.hotkey_hint = label("Esc 可取消正在设置的快捷键。", "smallNote")
         self.hotkey_hint.setWordWrap(True)
         layout.addWidget(self.hotkey_hint)
+
+        layout.addWidget(label("版本与更新", "sectionLabel"))
+        update_row = QHBoxLayout()
+        self.check_auto_update = QCheckBox("启动时自动检查新版本")
+        self.check_auto_update.setChecked(self._auto_check_update_enabled())
+        self.bt_check_update = button(f"检查更新 (v{APP_VERSION})")
+        update_row.addWidget(self.check_auto_update)
+        update_row.addStretch()
+        update_row.addWidget(self.bt_check_update)
+        layout.addLayout(update_row)
+        self.update_status_label = label("", "smallNote")
+        self.update_status_label.setWordWrap(True)
+        layout.addWidget(self.update_status_label)
+        self.check_auto_update.clicked.connect(self._toggle_auto_update)
+        self.bt_check_update.clicked.connect(lambda: self.check_for_updates(manual=True))
+
         close = QDialogButtonBox(QDialogButtonBox.Close)
         close.button(QDialogButtonBox.Close).setText("完成")
         close.rejected.connect(self.settings_dialog.close)
@@ -310,37 +376,48 @@ class UIFunc(QMainWindow):
             spin.editingFinished.connect(self._apply_run_settings)
         self.check_corner_stop.clicked.connect(self._apply_run_settings)
 
+    @property
+    def multiclick_profiles(self):
+        return self.store.profiles
+
+    @multiclick_profiles.setter
+    def multiclick_profiles(self, value):
+        with self._state_lock:
+            self.store.profiles = value
+
+    @property
+    def active_profile_name(self):
+        return self.store.active_name
+
+    @active_profile_name.setter
+    def active_profile_name(self, value):
+        with self._state_lock:
+            self.store.active_name = value
+
+    @property
+    def _history(self):
+        return self.store._history
+
+    @_history.setter
+    def _history(self, value):
+        self.store._history = value
+
+    @property
+    def scene_variables(self):
+        return self.store.variables
+
+    @property
+    def scene_rules(self):
+        return self.store.rules
+
+    @property
+    def auto_switch_enabled(self):
+        return self.store.auto_switch
+
     def load_multiclick_profiles(self):
-        raw = self.config.value("Config/MultiClickProfiles", "")
-        self.multiclick_profiles = {}
-        try:
-            loaded = json5.loads(raw) if raw else {}
-            if not isinstance(loaded, dict):
-                raise ValueError("方案集合需要是一个对象")
-            for name, profile in loaded.items():
-                if not isinstance(name, str) or not name.strip():
-                    raise ValueError("方案名称不能为空")
-                self.multiclick_profiles[name] = normalize_profile(profile)
-        except (ValueError, TypeError) as exc:
-            self._load_errors.append(f"读取本地方案失败：{exc}；原配置已保留。")
-        if not self.multiclick_profiles:
-            try:
-                points = json5.loads(self.config.value("Config/MultiClickPoints", "[]"))
-                legacy = {
-                    "mode": self.config.value("Config/MultiClickMode", "Sequential"),
-                    "countdown": self.config.value("Config/MultiClickCountdown", 3),
-                    "max_duration": self.config.value("Config/MultiClickMaxDuration", 0),
-                    "max_clicks": self.config.value("Config/MultiClickMaxClicks", 0),
-                    "max_rounds": self.config.value("Config/MultiClickMaxRounds", 0),
-                    "corner_stop": self.config.value("Config/MultiClickCornerStop", True),
-                    "points": points,
-                }
-                self.multiclick_profiles["默认方案"] = normalize_profile(legacy)
-            except (ValueError, TypeError) as exc:
-                self._load_errors.append(f"读取旧点位失败：{exc}；原配置已保留。")
-                self.multiclick_profiles["默认方案"] = normalize_profile({})
-        requested = self.config.value("Config/MultiClickProfile", "默认方案")
-        self.active_profile_name = requested if requested in self.multiclick_profiles else next(iter(self.multiclick_profiles))
+        with self._state_lock:
+            self.store.load()
+            self._load_errors = list(self.store.load_errors)
 
     def current_multiclick_profile_name(self):
         return self.active_profile_name
@@ -368,26 +445,20 @@ class UIFunc(QMainWindow):
             return False
 
     def _save_profiles(self):
-        self.config.setValue("Config/MultiClickProfiles", json5.dumps(self.multiclick_profiles, ensure_ascii=False))
-        self.config.setValue("Config/MultiClickProfile", self.active_profile_name)
-        profile = self.current_multiclick_profile()
-        for name, key in (("mode", "Mode"), ("countdown", "Countdown"), ("max_duration", "MaxDuration"),
-                          ("max_clicks", "MaxClicks"), ("max_rounds", "MaxRounds"), ("corner_stop", "CornerStop")):
-            self.config.setValue(f"Config/MultiClick{key}", profile[name])
-        self.config.setValue("Config/MultiClickPoints", json5.dumps(profile["points"], ensure_ascii=False))
-        self.config.sync()
-        success = self.config.status() == QSettings.NoError
+        with self._state_lock:
+            success, error_msg = self.store.save()
         self.save_status_label.setText("✓ 已保存" if success else "保存失败")
         if not success:
-            self.set_status("方案保存失败", "无法写入 config.ini，请检查目录是否可写。", error=True)
-            self.append_log("方案保存失败：config.ini 无法写入")
+            self.set_status("方案保存失败", error_msg or "无法写入配置文件，请检查目录是否可写。", error=True)
+            self.append_log(f"方案保存失败：{error_msg}")
         return success
 
     def save_current_multiclick_profile(self):
         if self.state != State.IDLE or self.pick_overlay:
             return False
         try:
-            self.multiclick_profiles[self.active_profile_name] = self.make_multiclick_profile()
+            with self._state_lock:
+                self.multiclick_profiles[self.active_profile_name] = self.make_multiclick_profile()
         except (ValueError, TypeError) as exc:
             self.set_status("方案未保存", str(exc), error=True)
             return False
@@ -398,8 +469,7 @@ class UIFunc(QMainWindow):
             self.save_current_multiclick_profile()
 
     def _remember(self):
-        self._history.append(self.make_multiclick_profile())
-        self._history = self._history[-30:]
+        self.store.push_undo(self.make_multiclick_profile())
 
     def _commit_points(self):
         self.multiclick_profiles[self.active_profile_name]["points"] = self.serialize_multiclick_points()
@@ -410,6 +480,7 @@ class UIFunc(QMainWindow):
 
     def _refresh_all(self, reset_status=False):
         self._refresh_profile_list()
+        self._refresh_sidebar_scene_card()
         self._refresh_workbench_points()
         self._populate_point_inspector()
         self._refresh_run_options()
@@ -422,36 +493,112 @@ class UIFunc(QMainWindow):
         self.profile_list_widget.clear()
         for name, profile in self.multiclick_profiles.items():
             count = len(profile["points"])
-            item = QListWidgetItem(icon("copy"), f"{name}    {count or '—'}")
+            hk = format_key_combo(profile.get("switch_hotkey", ""))
+            hk_tag = f"  [{hk}]" if hk else ""
+            item = QListWidgetItem(icon("copy"), f"{name}{hk_tag}   {count or '—'}")
             item.setData(Qt.UserRole, name)
-            item.setToolTip(name)
+            item.setToolTip(f"{name}（快捷键：{hk}）" if hk else name)
             self.profile_list_widget.addItem(item)
             if name == self.active_profile_name:
                 self.profile_list_widget.setCurrentItem(item)
         del blocker
         self.workbench_task_title.setText(self.active_profile_name)
         self.workbench_task_title.setToolTip(self.active_profile_name)
-        self.profile_list_widget.setMaximumHeight(max(105, min(330, len(self.multiclick_profiles) * 48 + 4)))
+        self.profile_list_widget.setMaximumHeight(max(105, min(280, len(self.multiclick_profiles) * 44 + 4)))
+
+    def primary_quick_variable(self):
+        for key, presets in self.store.variable_presets.items():
+            if key in self.store.variables and presets:
+                return key, list(presets)
+        return "", []
+
+    def _refresh_sidebar_scene_card(self):
+        has_vars = bool(self.store.variables)
+        has_rules = bool(self.store.rules)
+        has_content = len(self.multiclick_profiles) > 1 or bool(self.multiclick_points) or has_vars or has_rules
+        if not has_content:
+            self.side_guide_box.show()
+            self.side_scene_card.hide()
+            return
+        self.side_guide_box.hide()
+        self.side_scene_card.show()
+        if has_vars:
+            k_blocker = QSignalBlocker(self.side_var_key)
+            current_key = self.side_var_key.currentData()
+            keys = list(self.store.variables.keys())
+            self.side_var_key.clear()
+            for key in keys:
+                hk = format_key_combo(self.store.variable_hotkeys.get(key, ""))
+                self.side_var_key.addItem(f"{key} ({hk})" if hk else key, key)
+            selected_key = current_key if current_key in keys else keys[0]
+            self.side_var_key.setCurrentIndex(keys.index(selected_key))
+            del k_blocker
+            self.side_var_key.setVisible(len(keys) > 1)
+            self.side_scene_title.setText("快捷变量" if len(keys) > 1 else f"变量 · {selected_key}")
+            self._populate_sidebar_var_values(selected_key)
+            self.side_var_val.show()
+        else:
+            self.side_scene_title.setText("场景状态")
+            self.side_var_key.hide()
+            self.side_var_val.hide()
+        enabled_rules = sum(1 for r in self.store.rules if r.get("enabled", True))
+        if self.store.auto_switch and enabled_rules:
+            self.side_scene_summary.setText(f"自动切换已开启 · {enabled_rules} 条规则生效")
+        elif enabled_rules:
+            self.side_scene_summary.setText(f"已配置 {enabled_rules} 条规则（未开启自动切换）")
+        elif has_vars:
+            self.side_scene_summary.setText("可在“变量与切换规则”中配置条件路由")
+        else:
+            total_pts = sum(len(p["points"]) for p in self.multiclick_profiles.values())
+            self.side_scene_summary.setText(f"{len(self.multiclick_profiles)} 个方案 · 共 {total_pts} 个动作")
+
+    def _populate_sidebar_var_values(self, key: str):
+        v_blocker = QSignalBlocker(self.side_var_val)
+        self.side_var_val.clear()
+        presets = list(self.store.variable_presets.get(key, []))
+        current_val = self.store.variables.get(key, "")
+        options = list(dict.fromkeys(([current_val] if current_val and current_val not in presets else []) + presets))
+        for opt in options:
+            self.side_var_val.addItem(opt, opt)
+        self.side_var_val.setCurrentText(current_val)
+        del v_blocker
+
+    def _on_sidebar_var_key_changed(self, *args):
+        key = self.side_var_key.currentData()
+        if key:
+            self._populate_sidebar_var_values(key)
+
+    def _on_sidebar_var_val_committed(self, *args):
+        key = self.side_var_key.currentData()
+        if not key or key not in self.store.variables:
+            return
+        value = self.side_var_val.currentText().strip()
+        if value != self.store.variables.get(key, ""):
+            self.set_scene_variable(key, value)
 
     def _refresh_workbench_points(self):
         blocker = QSignalBlocker(self.point_list_widget)
         scroll = self.point_list_widget.verticalScrollBar().value()
         self.point_list_widget.clear()
+        coord_mode = self.current_multiclick_profile().get("coord_mode", "screen")
         for index, point in enumerate(self.multiclick_points):
             item = QListWidgetItem()
-            item.setSizeHint(QSize(100, 76))
+            item.setData(Qt.UserRole, index)
+            item.setSizeHint(QSize(100, 72))
             self.point_list_widget.addItem(item)
-            row = PointRow(index, point)
+            row = PointRow(index, point, coord_mode=coord_mode)
             row.selected.connect(self._select_workbench_point)
             row.enabledChanged.connect(self._set_point_enabled)
             row.testRequested.connect(self.test_click_point_by_row)
             row.set_locked(self.state != State.IDLE or bool(self.pick_overlay))
+            row.set_running_active(index == self._running_active_row and self.state == State.MULTI_RUNNING
+                                   and (not self.running_profile_name or self.running_profile_name == self.active_profile_name))
             self.point_list_widget.setItemWidget(item, row)
         self.point_list_widget.setCurrentRow(self._selected_row)
         self.point_list_widget.verticalScrollBar().setValue(scroll)
         del blocker
         self.point_stack.setCurrentIndex(0 if self.multiclick_points else 1)
-        self.workbench_point_count.setText(f"点位 / 坐标 · {len(self.multiclick_points)} 个")
+        self.workbench_point_count.setText(f"点位 / 动作 · {len(self.multiclick_points)} 个")
 
     def _on_profile_item_changed(self, current, previous):
         if not current or self.state != State.IDLE:
@@ -482,21 +629,68 @@ class UIFunc(QMainWindow):
         self._selected_row = row if 0 <= row < len(self.multiclick_points) else -1
         self._populate_point_inspector()
 
+    def _sync_inspector_action_visibility(self, kind: str):
+        is_click = kind == "click"
+        is_key = kind == "key"
+        is_wheel = kind == "wheel"
+        is_text = kind == "text"
+        is_script = kind == "script"
+        is_pos = is_click or is_wheel
+        self.group_coords.setVisible(is_pos)
+        self.group_click.setVisible(is_click)
+        self.group_key.setVisible(is_key)
+        self.group_wheel.setVisible(is_wheel)
+        self.group_text.setVisible(is_text)
+        self.group_script.setVisible(is_script)
+        self.field_point_jitter.setVisible(is_pos)
+        self.field_point_hold.setVisible(is_click or is_key)
+        self.group_humanize.setVisible(is_pos or is_key)
+        self.group_preview.setVisible(is_pos)
+
+    def _on_action_kind_changed(self, *args):
+        if self._populating or self.state != State.IDLE or self.pick_overlay or self._selected_row < 0:
+            return
+        kind = self.choice_point_action_kind.currentData() or "click"
+        self._sync_inspector_action_visibility(kind)
+        if kind == "key" and not self.edit_point_key.combo():
+            self.edit_point_key.set_combo("enter")
+        elif kind == "script" and self.choice_point_script.count() and not self.choice_point_script.currentText():
+            self.choice_point_script.setCurrentIndex(0)
+        self._apply_inspector_edits()
+
     def _populate_point_inspector(self):
-        controls = (self.edit_point_name, self.spin_point_x, self.spin_point_y,
-                    self.choice_point_button, self.choice_point_type, self.spin_point_min, self.spin_point_max)
+        controls = (self.edit_point_name, self.choice_point_action_kind, self.spin_point_x, self.spin_point_y,
+                    self.choice_point_button, self.choice_point_type,
+                    self.spin_point_min, self.spin_point_max,
+                    self.spin_point_jitter, self.spin_point_hold,
+                    self.edit_point_key, self.choice_wheel_dir, self.spin_wheel_steps,
+                    self.edit_point_text, self.choice_point_script)
         blockers = [QSignalBlocker(control) for control in controls]
         valid = 0 <= self._selected_row < len(self.multiclick_points)
         point = self.multiclick_points[self._selected_row] if valid else None
+        kind = (getattr(point, "action_kind", "click") or "click") if point else "click"
         self.inspector_badge.setText(f"{self._selected_row + 1:02d}" if valid else "—")
         self.edit_point_name.setText(point.name if point else "")
+        self.choice_point_action_kind.setCurrentIndex(max(0, self.choice_point_action_kind.findData(kind)))
         self.spin_point_x.setValue(point.x if point else 0)
         self.spin_point_y.setValue(point.y if point else 0)
         self.choice_point_button.setCurrentIndex(self.choice_point_button.findData(point.button if point else "Left"))
         self.choice_point_type.setCurrentIndex(self.choice_point_type.findData(point.click_type if point else "Single"))
         self.spin_point_min.setValue((point.interval_min_ms or point.interval_ms) if point else 1000)
         self.spin_point_max.setValue((point.interval_max_ms or point.interval_ms) if point else 1000)
-        self.target_preview.set_point(point)
+        self.spin_point_jitter.setValue(getattr(point, "jitter_px", 0) if point else 0)
+        self.spin_point_hold.setValue(getattr(point, "hold_ms", 0) if point else 0)
+        self.edit_point_key.set_combo(getattr(point, "key_combo", "") if point else "")
+        delta = int(getattr(point, "wheel_delta", -1) or -1) if point else -1
+        self.choice_wheel_dir.setCurrentIndex(self.choice_wheel_dir.findData(1 if delta > 0 else -1))
+        self.spin_wheel_steps.setValue(max(1, abs(delta)))
+        self.edit_point_text.setText(getattr(point, "text_value", "") if point else "")
+        script_name = getattr(point, "script_name", "") if point else ""
+        if script_name and self.choice_point_script.findText(script_name) < 0:
+            self.choice_point_script.addItem(script_name)
+        self.choice_point_script.setCurrentText(script_name)
+        self._sync_inspector_action_visibility(kind)
+        self.target_preview.set_point(point, self.current_coord_mapper())
         del blockers
         self._update_controls()
 
@@ -510,13 +704,24 @@ class UIFunc(QMainWindow):
                 low = high
             else:
                 high = low
+        kind = self.choice_point_action_kind.currentData() or "click"
+        wheel_dir = int(self.choice_wheel_dir.currentData() or -1)
+        wheel_delta = wheel_dir * max(1, self.spin_wheel_steps.value())
         try:
             data = normalize_point({
-                **asdict(point), "name": self.edit_point_name.text(),
+                **asdict(point),
+                "name": self.edit_point_name.text(),
+                "action_kind": kind,
                 "x": self.spin_point_x.value(), "y": self.spin_point_y.value(),
                 "button": self.choice_point_button.currentData(),
                 "click_type": self.choice_point_type.currentData(),
                 "interval_ms": low, "interval_min_ms": low, "interval_max_ms": high,
+                "jitter_px": self.spin_point_jitter.value(),
+                "hold_ms": self.spin_point_hold.value(),
+                "key_combo": self.edit_point_key.combo(),
+                "wheel_delta": wheel_delta,
+                "text_value": self.edit_point_text.text(),
+                "script_name": self.choice_point_script.currentText(),
             }, self._selected_row + 1)
         except ValueError as exc:
             self._populate_point_inspector()
@@ -537,7 +742,9 @@ class UIFunc(QMainWindow):
         self._commit_points()
 
     def add_click_point(self, x, y, button="Left", click_type="Single", interval_ms=1000,
-                        enabled=True, name="", interval_min_ms=0, interval_max_ms=0, save=True):
+                        enabled=True, name="", interval_min_ms=0, interval_max_ms=0,
+                        jitter_px=0, hold_ms=0, action_kind="click", key_combo="",
+                        wheel_delta=-1, text_value="", script_name="", save=True):
         if self.state != State.IDLE:
             return False
         try:
@@ -546,6 +753,9 @@ class UIFunc(QMainWindow):
                 "interval_ms": interval_ms, "enabled": enabled,
                 "name": name or f"点位 {len(self.multiclick_points) + 1}",
                 "interval_min_ms": interval_min_ms, "interval_max_ms": interval_max_ms,
+                "jitter_px": jitter_px, "hold_ms": hold_ms,
+                "action_kind": action_kind, "key_combo": key_combo,
+                "wheel_delta": wheel_delta, "text_value": text_value, "script_name": script_name,
             }, len(self.multiclick_points) + 1)
         except ValueError as exc:
             self.set_status("无法添加点位", str(exc), error=True)
@@ -557,10 +767,135 @@ class UIFunc(QMainWindow):
             self._commit_points()
         return True
 
+    def add_non_click_action(self, action_kind: str):
+        if self.state != State.IDLE or self.pick_overlay:
+            return False
+        defaults = {
+            "key": {"name": f"按键 {len(self.multiclick_points) + 1}", "key_combo": "enter"},
+            "wheel": {"name": f"滚轮 {len(self.multiclick_points) + 1}", "wheel_delta": -3},
+            "text": {"name": f"输入文本 {len(self.multiclick_points) + 1}", "text_value": ""},
+            "script": {"name": f"运行脚本 {len(self.multiclick_points) + 1}",
+                       "script_name": self.scripts[0] if getattr(self, "scripts", None) else ""},
+        }
+        spec = defaults.get(action_kind)
+        if not spec:
+            return False
+        return self.add_click_point(0, 0, action_kind=action_kind, **spec)
+
     def add_current_click_point(self):
         from PySide6.QtGui import QCursor
         pos = logical_to_physical(QCursor.pos())
-        self.add_click_point(pos.x(), pos.y())
+        mapped = self._screen_to_profile_xy(pos.x(), pos.y())
+        if mapped is None:
+            return
+        self.add_click_point(mapped[0], mapped[1])
+
+    def reorder_click_points(self, new_order):
+        if self.state != State.IDLE or self.pick_overlay:
+            self._refresh_workbench_points()
+            return False
+        count = len(self.multiclick_points)
+        if len(new_order) != count or sorted(new_order) != list(range(count)):
+            self._refresh_workbench_points()
+            return False
+        if new_order == list(range(count)):
+            return False
+        self._remember()
+        selected_old = self._selected_row
+        self.multiclick_points = [self.multiclick_points[i] for i in new_order]
+        if selected_old in new_order:
+            self._selected_row = new_order.index(selected_old)
+        self._commit_points()
+        return True
+
+    def set_all_points_enabled(self, enabled: bool):
+        if self.state != State.IDLE or self.pick_overlay or not self.multiclick_points:
+            return False
+        if all(point.enabled == bool(enabled) for point in self.multiclick_points):
+            return False
+        self._remember()
+        for point in self.multiclick_points:
+            point.enabled = bool(enabled)
+        self._commit_points()
+        return True
+
+    def batch_update_points(self, interval_min_ms=None, interval_max_ms=None, jitter_px=None, hold_ms=None):
+        if self.state != State.IDLE or self.pick_overlay or not self.multiclick_points:
+            return False
+        self._remember()
+        updated = []
+        for idx, point in enumerate(self.multiclick_points, 1):
+            raw = asdict(point)
+            if interval_min_ms is not None:
+                raw["interval_ms"] = int(interval_min_ms)
+                raw["interval_min_ms"] = int(interval_min_ms)
+            if interval_max_ms is not None:
+                raw["interval_max_ms"] = max(raw["interval_min_ms"], int(interval_max_ms))
+            elif interval_min_ms is not None:
+                raw["interval_max_ms"] = max(raw["interval_min_ms"], raw["interval_max_ms"])
+            if jitter_px is not None:
+                raw["jitter_px"] = int(jitter_px)
+            if hold_ms is not None:
+                raw["hold_ms"] = int(hold_ms)
+            updated.append(ClickPoint(**normalize_point(raw, idx)))
+        self.multiclick_points = updated
+        self._commit_points()
+        return True
+
+    def show_batch_edit_dialog(self):
+        if self.state != State.IDLE or self.pick_overlay or not self.multiclick_points:
+            return False
+        dialog = QDialog(self)
+        dialog.setWindowTitle("批量修改点位参数")
+        dialog.setMinimumWidth(360)
+        dialog.setStyleSheet(WORKBENCH_STYLE)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        layout.addWidget(label(f"将勾选的参数统一应用到当前方案全部 {len(self.multiclick_points)} 个点位。", "mutedText"))
+        form = QFormLayout()
+        chk_interval = QCheckBox("修改间隔 (ms)")
+        chk_interval.setChecked(True)
+        spin_min = QSpinBox()
+        spin_max = QSpinBox()
+        for spin in (spin_min, spin_max):
+            spin.setRange(1, 999999)
+            spin.setValue(1000)
+            spin.setSuffix(" ms")
+        interval_row = QWidget()
+        i_layout = QHBoxLayout(interval_row)
+        i_layout.setContentsMargins(0, 0, 0, 0)
+        i_layout.addWidget(spin_min)
+        i_layout.addWidget(label("～"))
+        i_layout.addWidget(spin_max)
+        chk_jitter = QCheckBox("修改随机偏移 (px)")
+        spin_jitter = QSpinBox()
+        spin_jitter.setRange(0, 500)
+        spin_jitter.setSuffix(" px")
+        chk_hold = QCheckBox("修改按下时长 (ms)")
+        spin_hold = QSpinBox()
+        spin_hold.setRange(0, 10000)
+        spin_hold.setSuffix(" ms")
+        form.addRow(chk_interval, interval_row)
+        form.addRow(chk_jitter, spin_jitter)
+        form.addRow(chk_hold, spin_hold)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("应用到全部")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.Accepted:
+            return False
+        low = spin_min.value() if chk_interval.isChecked() else None
+        high = max(low, spin_max.value()) if low is not None else None
+        return self.batch_update_points(
+            interval_min_ms=low,
+            interval_max_ms=high,
+            jitter_px=spin_jitter.value() if chk_jitter.isChecked() else None,
+            hold_ms=spin_hold.value() if chk_hold.isChecked() else None,
+        )
 
     def move_click_point(self, delta):
         row, target = self._selected_row, self._selected_row + delta
@@ -617,6 +952,20 @@ class UIFunc(QMainWindow):
         self._refresh_profile_list()
         self.load_selected_multiclick_profile(name)
 
+    def duplicate_current_multiclick_profile(self):
+        if self.state != State.IDLE or self.pick_overlay:
+            return None
+        if not self.save_current_multiclick_profile():
+            return None
+        with self._state_lock:
+            new_name = self.store.duplicate_current()
+        self.multiclick_points = [ClickPoint(**point) for point in self.current_multiclick_profile()["points"]]
+        self._selected_row = 0 if self.multiclick_points else -1
+        self._save_profiles()
+        self._refresh_all(reset_status=True)
+        self.set_status("已复制方案", new_name)
+        return new_name
+
     def rename_multiclick_profile(self):
         old = self.active_profile_name
         name, accepted = QInputDialog.getText(self, "重命名方案", "方案名称：", text=old)
@@ -626,10 +975,12 @@ class UIFunc(QMainWindow):
         if name in self.multiclick_profiles:
             self.set_status("方案名称已存在", "请使用另一个名称。", error=True)
             return
-        self.multiclick_profiles = {name if key == old else key: value for key, value in self.multiclick_profiles.items()}
-        self.active_profile_name = name
+        with self._state_lock:
+            self.store.rename_current(name)
         self._save_profiles()
         self._refresh_profile_list()
+        if self.scene_rules_dialog and self.scene_rules_dialog.isVisible():
+            self.scene_rules_dialog.reload_from_owner()
 
     def delete_current_multiclick_profile(self):
         if self.state != State.IDLE:
@@ -638,15 +989,14 @@ class UIFunc(QMainWindow):
                                       QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
-        self.multiclick_profiles.pop(self.active_profile_name)
-        if not self.multiclick_profiles:
-            self.multiclick_profiles["默认方案"] = normalize_profile({})
-        self.active_profile_name = next(iter(self.multiclick_profiles))
+        with self._state_lock:
+            self.store.delete_current()
         self.multiclick_points = [ClickPoint(**point) for point in self.current_multiclick_profile()["points"]]
         self._selected_row = 0 if self.multiclick_points else -1
-        self._history.clear()
         self._save_profiles()
         self._refresh_all(reset_status=True)
+        if self.scene_rules_dialog and self.scene_rules_dialog.isVisible():
+            self.scene_rules_dialog.reload_from_owner()
 
     def import_multiclick_profile(self, path=None):
         if self.state != State.IDLE:
@@ -661,19 +1011,21 @@ class UIFunc(QMainWindow):
             if not isinstance(data, dict):
                 raise ValueError("方案文件需要是一个对象")
             profile = normalize_profile(data.get("profile", data))
+            used_hotkeys = set(self._hotkeys.values()) | {
+                p.get("switch_hotkey", "") for p in self.multiclick_profiles.values() if p.get("switch_hotkey")
+            }
+            if profile.get("switch_hotkey") in used_hotkeys:
+                profile["switch_hotkey"] = ""
             base = data.get("name", Path(path).stem)
             if not isinstance(base, str) or not base.strip():
                 raise ValueError("方案名称不能为空")
-            name = base.strip()
-            index = 2
-            while name in self.multiclick_profiles:
-                name = f"{base.strip()} ({index})"
-                index += 1
+            name = self.store.unique_name(base.strip())
         except (OSError, ValueError, TypeError) as exc:
             self.append_log(f"导入方案失败：{exc}")
             self.set_status("导入方案失败", str(exc), error=True)
             return False
-        self.multiclick_profiles[name] = profile
+        with self._state_lock:
+            self.multiclick_profiles[name] = profile
         self._refresh_profile_list()
         self.load_selected_multiclick_profile(name)
         self.set_status("方案已导入", name)
@@ -710,11 +1062,251 @@ class UIFunc(QMainWindow):
         self.spin_run_limit.setSuffix({"rounds": " 轮", "clicks": " 次", "duration": " 秒"}.get(key, ""))
         if limits:
             self.spin_run_limit.setValue(limits[0][1])
+        coord_mode = profile.get("coord_mode", "screen")
+        self.choice_coord_mode.setCurrentIndex(max(0, self.choice_coord_mode.findData(coord_mode)))
+        self.window_bind_bar.setVisible(coord_mode != "screen")
+        title = profile.get("target_title", "")
+        proc = profile.get("target_process", "")
+        ref_w, ref_h = int(profile.get("ref_width", 0) or 0), int(profile.get("ref_height", 0) or 0)
+        if title or proc:
+            desc = title or proc
+            if title and proc:
+                desc = f"{title} ({proc})"
+            if coord_mode == "window_ratio" and ref_w and ref_h:
+                desc += f" · 基准 {ref_w}×{ref_h}"
+            self.window_bind_label.setText(desc)
+            self.window_bind_label.setToolTip(desc)
+        else:
+            self.window_bind_label.setText("未绑定目标窗口（请点击右侧拾取）")
+            self.window_bind_label.setToolTip("")
         for control, profile_key in ((self.spin_countdown, "countdown"), (self.spin_max_duration, "max_duration"),
                                      (self.spin_max_clicks, "max_clicks"), (self.spin_max_rounds, "max_rounds")):
             control.setValue(profile[profile_key])
         self.check_corner_stop.setChecked(profile["corner_stop"])
+        self.check_auto_switch.setChecked(self.store.auto_switch)
+        enabled_rules = sum(1 for rule in self.store.rules if rule.get("enabled", True))
+        self.bt_scene_rules.setText(
+            f"变量与切换规则 ({enabled_rules})" if enabled_rules else "变量与切换规则"
+        )
         self._populating = False
+
+    def current_coord_mapper(self, profile_name=None) -> CoordinateMapper:
+        name = profile_name or self.active_profile_name
+        profile = self.multiclick_profiles.get(name, self.current_multiclick_profile())
+        return CoordinateMapper.from_profile(profile, hwnd_hint=self._bound_hwnds.get(name))
+
+    def _screen_to_profile_xy(self, screen_x: int, screen_y: int):
+        mapper = self.current_coord_mapper()
+        if not mapper.requires_window:
+            return int(screen_x), int(screen_y)
+        mapped = mapper.to_profile(screen_x, screen_y)
+        if mapped is None:
+            self.set_status("未定位到目标窗口", "请先点击“拾取目标窗口”，或确保目标窗口未最小化。", error=True)
+            return None
+        return mapped
+
+    def _change_coord_mode(self, *args):
+        if self._populating or self.state != State.IDLE:
+            return
+        mode = self.choice_coord_mode.currentData() or "screen"
+        profile = self.current_multiclick_profile()
+        if profile.get("coord_mode", "screen") == mode:
+            return
+        self._remember()
+        profile["coord_mode"] = mode
+        self._save_profiles()
+        self._refresh_all(reset_status=True)
+
+    def bind_target_window(self, info: dict):
+        if not info or self.state != State.IDLE:
+            return False
+        profile = self.current_multiclick_profile()
+        self._remember()
+        profile["target_title"] = (info.get("title") or "").strip()
+        profile["target_process"] = (info.get("process") or "").strip()
+        rect = info.get("rect")
+        if rect and len(rect) == 4:
+            profile["ref_width"] = int(rect[2])
+            profile["ref_height"] = int(rect[3])
+        if info.get("hwnd"):
+            self._bound_hwnds[self.active_profile_name] = int(info["hwnd"])
+        if profile.get("coord_mode", "screen") == "screen":
+            profile["coord_mode"] = "window"
+        self._save_profiles()
+        self._refresh_all(reset_status=True)
+        label_text = profile["target_title"] or profile["target_process"]
+        self.set_status("已绑定目标窗口", label_text)
+        self.append_log(f"方案「{self.active_profile_name}」已绑定目标窗口：{label_text}")
+        return True
+
+    def pick_target_window(self):
+        if self.state != State.IDLE or self.pick_overlay:
+            return
+        self._picking_restore_float = bool(self.floating_control and self.floating_control.isVisible())
+        self.pick_overlay = PickWindowOverlay()
+        self.pick_overlay.windowPicked.connect(self.bind_target_window)
+        self.pick_overlay.finished.connect(self._finish_pick)
+        self.pick_overlay.show()
+        self.pick_overlay.raise_()
+        self.pick_overlay.activateWindow()
+        self.hide()
+        if self.floating_control:
+            self.floating_control.hide()
+        self._update_controls()
+
+    def _toggle_auto_switch(self, checked):
+        if self._populating or self.state != State.IDLE:
+            return
+        with self._state_lock:
+            self.store.auto_switch = bool(checked)
+        self._save_profiles()
+        self._refresh_sidebar_scene_card()
+        self._refresh_run_options()
+        self._update_controls()
+        self._show_ready_status()
+
+    def show_scene_rules(self):
+        if self.pick_overlay:
+            return
+        if self.scene_rules_dialog is None:
+            self.scene_rules_dialog = SceneRulesDialog(self)
+        self.scene_rules_dialog.reload_from_owner()
+        self.scene_rules_dialog.show()
+        self.scene_rules_dialog.raise_()
+        self.scene_rules_dialog.activateWindow()
+
+    def apply_scene_config(self, variables, rules, auto_switch, pause_when_unmatched,
+                           profile_hotkeys=None, variable_presets=None, variable_hotkeys=None):
+        with self._state_lock:
+            self.store.variables = normalize_variables(variables)
+            if variable_presets is not None:
+                self.store.variable_presets = {
+                    k: v for k, v in normalize_variable_presets(variable_presets).items()
+                    if k in self.store.variables
+                }
+            else:
+                self.store.variable_presets = {
+                    k: v for k, v in self.store.variable_presets.items() if k in self.store.variables
+                }
+            if variable_hotkeys is not None:
+                self.store.variable_hotkeys = {
+                    k: v for k, v in normalize_variable_hotkeys(variable_hotkeys).items()
+                    if k in self.store.variables
+                }
+            else:
+                self.store.variable_hotkeys = {
+                    k: v for k, v in self.store.variable_hotkeys.items() if k in self.store.variables
+                }
+            self.store.rules = normalize_rules(rules)
+            self.store.auto_switch = bool(auto_switch)
+            self.store.pause_when_unmatched = bool(pause_when_unmatched)
+            if profile_hotkeys:
+                for name, hotkey in profile_hotkeys.items():
+                    if name in self.store.profiles:
+                        self.store.profiles[name]["switch_hotkey"] = hotkey
+        self._save_profiles()
+        self._refresh_profile_list()
+        self._refresh_sidebar_scene_card()
+        self._refresh_run_options()
+        self._update_controls()
+        if self.state == State.IDLE:
+            self._show_ready_status()
+        elif self.multiclick_thread:
+            self.multiclick_thread._wake.set()
+
+    def set_scene_variable(self, name: str, value: str):
+        key = str(name).strip()
+        if not key:
+            raise ValueError("变量名不能为空")
+        with self._state_lock:
+            self.store.variables[key] = str(value)
+        self._save_profiles()
+        self._refresh_sidebar_scene_card()
+        if self.floating_control:
+            self.floating_control.sync()
+        if self.scene_rules_dialog and self.scene_rules_dialog.isVisible():
+            self.scene_rules_dialog.reload_from_owner()
+        if self.multiclick_thread:
+            self.multiclick_thread._wake.set()
+
+    def cycle_scene_variable(self, name: str):
+        with self._state_lock:
+            next_val = self.store.cycle_variable(name)
+        if next_val is None:
+            return None
+        self._save_profiles()
+        self._refresh_sidebar_scene_card()
+        if self.floating_control:
+            self.floating_control.sync()
+        if self.scene_rules_dialog and self.scene_rules_dialog.isVisible():
+            self.scene_rules_dialog.reload_from_owner()
+        self.append_log(f"快捷键切换变量「{name}」→ {next_val}")
+        if self.state == State.IDLE:
+            self.set_status(f"变量已切换 · {name}", next_val)
+        if self.multiclick_thread:
+            self.multiclick_thread._wake.set()
+        return next_val
+
+    def _has_enabled_rules(self):
+        return any(rule.get("enabled", True) and rule.get("target_profile") in self.store.profiles
+                   for rule in self.store.rules)
+
+    def _has_runnable_points(self):
+        if any(point.enabled for point in self.multiclick_points):
+            return True
+        if self.store.auto_switch:
+            for rule in self.store.rules:
+                if not rule.get("enabled", True):
+                    continue
+                target = self.store.profiles.get(rule.get("target_profile"))
+                if target and any(p.get("enabled", True) for p in target.get("points", [])):
+                    return True
+        return False
+
+    def resolve_active_run_plan(self):
+        with self._state_lock:
+            if not self.store.auto_switch or not self.store.rules:
+                return None
+            variables = copy.deepcopy(self.store.variables)
+            rules = copy.deepcopy(self.store.rules)
+            profiles = copy.deepcopy(self.store.profiles)
+            bound_hwnds = dict(self._bound_hwnds)
+        sampler = self.environment_sampler or sample_environment
+        snapshot = sampler(variables)
+        match = resolve_scene(rules, snapshot, profiles)
+        if match is None:
+            return None
+        target = profiles.get(match.target_profile)
+        if not target:
+            return None
+        return ResolvedRunPlan(
+            profile_name=match.target_profile,
+            rule_name=match.rule_name,
+            points=[ClickPoint(**point) for point in target["points"]],
+            mode=target["mode"],
+            interval_scale=match.interval_scale,
+            offset_x=match.offset_x,
+            offset_y=match.offset_y,
+            coord_mapper=CoordinateMapper.from_profile(target, hwnd_hint=bound_hwnds.get(match.target_profile)),
+        )
+
+    @Slot(str, str)
+    def on_multiclick_profile_switched(self, profile_name, rule_name):
+        self.running_profile_name = profile_name
+        self.running_rule_name = rule_name
+        self.on_multiclick_active_point(-1)
+        self.set_status("正在运行", f"规则「{rule_name}」→ 方案「{profile_name}」")
+        if self.floating_control:
+            self.floating_control.sync()
+
+    @Slot(int)
+    def on_multiclick_active_point(self, row_index):
+        self._running_active_row = int(row_index)
+        same_profile = not self.running_profile_name or self.running_profile_name == self.active_profile_name
+        for index in range(self.point_list_widget.count()):
+            widget = self.point_list_widget.itemWidget(self.point_list_widget.item(index))
+            if widget:
+                widget.set_running_active(same_profile and index == self._running_active_row)
 
     def _change_mode(self, *args):
         if self.state != State.IDLE:
@@ -804,14 +1396,18 @@ class UIFunc(QMainWindow):
         self._update_controls()
 
     def _picked_point(self, x, y, replace_row):
+        mapped = self._screen_to_profile_xy(x, y)
+        if mapped is None:
+            return
+        px, py = mapped
         if replace_row is not None and replace_row < len(self.multiclick_points):
             self._remember()
-            self.multiclick_points[replace_row].x = x
-            self.multiclick_points[replace_row].y = y
+            self.multiclick_points[replace_row].x = px
+            self.multiclick_points[replace_row].y = py
             self._selected_row = replace_row
             self._commit_points()
         else:
-            self.add_click_point(x, y)
+            self.add_click_point(px, py)
 
     def _finish_pick(self):
         overlay = self.pick_overlay
@@ -835,7 +1431,7 @@ class UIFunc(QMainWindow):
         if self.marker_overlay:
             self.marker_overlay.close()
             self.marker_overlay.deleteLater()
-        self.marker_overlay = PointMarkerOverlay(self.collect_multiclick_points())
+        self.marker_overlay = PointMarkerOverlay(self.collect_multiclick_points(), self.current_coord_mapper())
         self.marker_overlay.show()
         QTimer.singleShot(2500, self._close_point_markers)
 
@@ -863,12 +1459,18 @@ class UIFunc(QMainWindow):
             self.set_status("点位测试失败", str(exc), error=True)
             self.append_log(f"点位测试失败 · {point.name}：{exc}")
             return False
-        self.set_status(f"测试完成 · {point.name}", f"坐标 {point.x}, {point.y}")
-        self.append_log(f"点位测试完成 · {point.name} · {point.button}/{point.click_type} · ({point.x}, {point.y})")
+        action_desc = describe_point_action(point)
+        detail = f"坐标 {point.x}, {point.y}" if (getattr(point, "action_kind", "click") or "click") in ("click", "wheel") else action_desc
+        self.set_status(f"测试完成 · {point.name}", detail)
+        self.append_log(f"点位测试完成 · {point.name} · {action_desc}")
         return True
 
     def execute_single_click(self, point):
-        return execute_click(point)
+        return execute_click(
+            point,
+            coord_mapper=self.current_coord_mapper(),
+            scripts_dir=self.data_dir / "scripts",
+        )
 
     def toggle_multiclick_start(self):
         if self.state == State.IDLE:
@@ -880,21 +1482,31 @@ class UIFunc(QMainWindow):
         if self.state != State.IDLE or self.pick_overlay or self.multiclick_thread:
             return
         self._apply_inspector_edits()
-        if not any(point.enabled for point in self.multiclick_points):
-            self.set_status("没有启用的点位", "启用至少一个点位后即可开始。")
+        use_rules = self.store.auto_switch and self._has_enabled_rules()
+        if not self._has_runnable_points():
+            self.set_status("没有启用的点位", "启用至少一个点位，或配置有效的切换规则后即可开始。")
             return
         if not self.save_current_multiclick_profile():
             return
         profile = self.current_multiclick_profile()
         self.multiclick_stopping = False
+        self.running_profile_name = self.active_profile_name
+        self.running_rule_name = ""
+        self._running_active_row = -1
         self.multiclick_thread = MultiClickClass(
             self, self.collect_multiclick_points(), mode=profile["mode"],
             countdown_seconds=profile["countdown"], max_duration_seconds=profile["max_duration"],
-            max_clicks=profile["max_clicks"], max_rounds=profile["max_rounds"], corner_stop=profile["corner_stop"])
+            max_clicks=profile["max_clicks"], max_rounds=profile["max_rounds"], corner_stop=profile["corner_stop"],
+            active_profile_name=self.active_profile_name,
+            profile_resolver=self.resolve_active_run_plan if use_rules else None,
+            pause_when_unmatched=self.store.pause_when_unmatched if use_rules else False,
+            coord_mapper=self.current_coord_mapper(),
+            scripts_dir=self.data_dir / "scripts")
         self.multiclick_thread.finished.connect(self.handle_multiclick_status)
         self._last_point_label = "等待开始"
         self.update_state(State.MULTI_RUNNING)
-        self.set_status("准备开始", f"即将执行 {self.active_profile_name}")
+        detail = f"按规则自动切换 · 默认 {self.active_profile_name}" if use_rules else f"即将执行 {self.active_profile_name}"
+        self.set_status("准备开始", detail)
         self.multiclick_thread.start()
 
     def pause_multiclick(self):
@@ -918,6 +1530,9 @@ class UIFunc(QMainWindow):
             return
         self.multiclick_thread = None
         self.multiclick_stopping = False
+        self.running_profile_name = ""
+        self.running_rule_name = ""
+        self.on_multiclick_active_point(-1)
         self.update_state(State.IDLE)
         self._close_point_markers()
         self.set_status(thread.message,
@@ -930,7 +1545,14 @@ class UIFunc(QMainWindow):
     def update_multiclick_runtime(self, clicks, elapsed, point_label):
         self._last_point_label = point_label
         if self.multiclick_thread and not self.multiclick_stopping:
-            title = "已暂停" if self.multiclick_thread.pause_flag else "正在运行"
+            if self.multiclick_thread.pause_flag:
+                title = "已暂停"
+            elif self.multiclick_thread.rule_waiting:
+                title = "等待规则匹配…"
+            elif self.multiclick_thread.window_waiting:
+                title = "等待目标窗口…"
+            else:
+                title = "正在运行"
             rounds = clicks // max(1, len(self.multiclick_thread.points))
             self.set_status(title, f"已执行 {clicks} 次 · {rounds} 轮 · {elapsed} 秒 · {point_label}")
 
@@ -948,7 +1570,13 @@ class UIFunc(QMainWindow):
         if self.state != State.IDLE:
             return
         count = sum(point.enabled for point in self.multiclick_points)
-        if not self.multiclick_points:
+        if self.store.auto_switch and self._has_enabled_rules():
+            rule_count = sum(1 for r in self.store.rules if r.get("enabled", True))
+            self.set_status("准备就绪 · 自动切换",
+                            f"{rule_count} 条启用规则 · 启动前倒计时 {self.current_multiclick_profile()['countdown']} 秒")
+        elif self.store.auto_switch and not self._has_enabled_rules():
+            self.set_status("按规则切换已开启", "请在左侧“变量与切换规则”中添加至少一条有效规则")
+        elif not self.multiclick_points:
             self.set_status("等待添加点位", "添加并启用一个点位后即可开始")
         elif not count:
             self.set_status("没有启用的点位", "启用至少一个点位后即可开始")
@@ -1007,12 +1635,22 @@ class UIFunc(QMainWindow):
         for control in (self.bt_profile_new, self.profile_list_widget, self.bt_profile_more,
                         self.bt_profile_import, self.bt_workbench_export, self.bt_multiclick_pick,
                         self.bt_empty_add, self.bt_point_more, self.choice_multiclick_mode,
-                        self.choice_run_limit, self.spin_run_limit, self.bt_settings, self.bt_run_options):
+                        self.choice_run_limit, self.spin_run_limit, self.choice_coord_mode,
+                        self.bt_pick_window, self.check_auto_switch,
+                        self.bt_settings, self.bt_run_options):
             control.setEnabled(not locked)
-        for control in (self.edit_point_name, self.spin_point_x, self.spin_point_y, self.spin_point_min,
-                        self.spin_point_max, self.choice_point_button, self.choice_point_type,
-                        self.bt_inspector_test, self.bt_point_copy, self.bt_point_delete):
+        self.point_list_widget.setDragEnabled(not locked)
+        for control in (self.edit_point_name, self.choice_point_action_kind, self.spin_point_x,
+                        self.spin_point_y, self.bt_repick_point, self.spin_point_min,
+                        self.spin_point_max, self.spin_point_jitter, self.spin_point_hold,
+                        self.choice_point_button, self.choice_point_type, self.edit_point_key,
+                        self.choice_wheel_dir, self.spin_wheel_steps, self.edit_point_text,
+                        self.choice_point_script, self.bt_inspector_test, self.bt_point_copy,
+                        self.bt_point_delete):
             control.setEnabled(has_point and not locked)
+        self.bt_scene_rules.setEnabled(not self.pick_overlay and self.state in (State.IDLE, State.MULTI_RUNNING))
+        self.side_var_key.setEnabled(not self.pick_overlay and self.state in (State.IDLE, State.MULTI_RUNNING))
+        self.side_var_val.setEnabled(not self.pick_overlay and self.state in (State.IDLE, State.MULTI_RUNNING))
         self.bt_point_up.setEnabled(has_point and self._selected_row > 0 and not locked)
         self.bt_point_down.setEnabled(has_point and self._selected_row < len(self.multiclick_points) - 1 and not locked)
         self.bt_multiclick_mark.setEnabled(bool(self.multiclick_points) and not locked)
@@ -1020,7 +1658,7 @@ class UIFunc(QMainWindow):
         for index in range(self.point_list_widget.count()):
             row = self.point_list_widget.itemWidget(self.point_list_widget.item(index))
             row.set_locked(locked)
-        enabled = any(point.enabled for point in self.multiclick_points)
+        enabled = self._has_runnable_points()
         running = self.state == State.MULTI_RUNNING
         paused = running and self.multiclick_thread and self.multiclick_thread.pause_flag
         self.bt_multiclick_start.setText(
@@ -1062,7 +1700,7 @@ class UIFunc(QMainWindow):
         if self.floating_control is None:
             self.floating_control = FloatingControlWindow(self)
             screen = QApplication.primaryScreen().availableGeometry()
-            self.floating_control.move(screen.center().x() - 325, screen.top() + 30)
+            self.floating_control.move(screen.center().x() - 410, screen.top() + 30)
         self.floating_control.sync()
         self.floating_control.show()
         self.floating_control.raise_()
@@ -1081,16 +1719,116 @@ class UIFunc(QMainWindow):
         self.bt_workbench_export.setVisible(index == 0)
         self.bt_workbench_float.setVisible(index == 0)
 
+    def _auto_check_update_enabled(self) -> bool:
+        raw = self.config.value("Config/AutoCheckUpdate", True)
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() not in ("false", "0", "no", "off")
+
+    def _toggle_auto_update(self, checked):
+        self.config.setValue("Config/AutoCheckUpdate", bool(checked))
+        self.config.sync()
+
+    def check_for_updates(self, manual: bool = False):
+        if self._update_thread and self._update_thread.isRunning():
+            return False
+        self._manual_update_check = bool(manual)
+        if manual and hasattr(self, "bt_check_update"):
+            self.bt_check_update.setEnabled(False)
+            self.bt_check_update.setText("正在检查…")
+            self.update_status_label.setText("正在连接 GitHub 检查最新版本…")
+        api_url = str(self.config.value("Config/UpdateCheckUrl", "") or "").strip() or LATEST_RELEASE_API
+        self._update_thread = UpdateCheckThread(api_url=api_url, current_version=APP_VERSION, parent=self)
+        self._update_thread.checked.connect(self._on_update_checked)
+        self._update_thread.start()
+        return True
+
+    @Slot(object, str)
+    def _on_update_checked(self, info, error):
+        manual = self._manual_update_check
+        self._manual_update_check = False
+        thread = self._update_thread
+        self._update_thread = None
+        if thread:
+            thread.deleteLater()
+        if hasattr(self, "bt_check_update"):
+            self.bt_check_update.setEnabled(True)
+            self.bt_check_update.setText(f"检查更新 (v{APP_VERSION})")
+
+        if error:
+            if manual:
+                self.update_status_label.setText(error)
+                QMessageBox.information(self, "检查更新", error)
+            return
+
+        if info and is_newer_version(info.version, APP_VERSION):
+            self._pending_update = info
+            ignored = str(self.config.value("Config/IgnoredUpdateVersion", "") or "").strip()
+            if manual or ignored != info.version:
+                self.bt_update_notice.setText(f"发现新版本 {info.tag_name}")
+                self.bt_update_notice.show()
+                self.append_log(f"发现新版本 {info.tag_name}（当前 v{APP_VERSION}），可点击顶栏查看并下载")
+            if hasattr(self, "update_status_label"):
+                self.update_status_label.setText(f"发现新版本：{info.tag_name}（当前 v{APP_VERSION}）")
+            if manual:
+                self.show_update_dialog()
+        else:
+            self.bt_update_notice.hide()
+            if manual:
+                msg = f"当前已是最新版本（v{APP_VERSION}）。"
+                self.update_status_label.setText(msg)
+                QMessageBox.information(self, "检查更新", msg)
+
+    def show_update_dialog(self):
+        info: UpdateInfo = self._pending_update
+        if not info:
+            self.check_for_updates(manual=True)
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"发现新版本 {info.tag_name}")
+        dialog.setMinimumSize(460, 320)
+        dialog.setStyleSheet(WORKBENCH_STYLE)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+        layout.addWidget(label(f"点巡 {info.tag_name} 已发布（当前版本 v{APP_VERSION}）", "inspectorTitle"))
+        notes_view = QPlainTextEdit()
+        notes_view.setReadOnly(True)
+        notes_view.setPlainText(info.notes or "查看 Release 页面了解本次更新详情。")
+        layout.addWidget(notes_view, 1)
+        row = QHBoxLayout()
+        bt_ignore = button("忽略此版本")
+        bt_later = button("稍后再说")
+        bt_download = button("前往下载", "up", "primaryButton")
+        row.addWidget(bt_ignore)
+        row.addStretch()
+        row.addWidget(bt_later)
+        row.addWidget(bt_download)
+        layout.addLayout(row)
+
+        def on_download():
+            QDesktopServices.openUrl(QUrl(info.download_url or info.release_url or RELEASES_PAGE_URL))
+            dialog.accept()
+
+        def on_ignore():
+            self.config.setValue("Config/IgnoredUpdateVersion", info.version)
+            self.config.sync()
+            self.bt_update_notice.hide()
+            dialog.accept()
+
+        bt_download.clicked.connect(on_download)
+        bt_ignore.clicked.connect(on_ignore)
+        bt_later.clicked.connect(dialog.reject)
+        dialog.exec()
+
     def show_help(self):
-        QMessageBox.information(self, "使用说明",
-            "1. 添加点位：点击后在屏幕上选位置；连续采点按 Esc 结束。\n"
-            "2. 选择点位，在右侧编辑名称、坐标、按键和间隔。\n"
-            "3. 预览显示屏幕标记；测试会在目标位置真实点击。\n"
-            "4. 开始后可暂停、继续或停止；配置在运行结束后恢复编辑。\n"
-            "5. 修改会自动保存到本地，导入同名方案会生成副本。\n\n"
-            "每个单击或双击动作计一次执行；每执行启用点位数量的动作计一轮。\n"
-            "顺序模式依次执行各点；随机模式每次重新选点；独立计时模式按各点间隔执行。\n"
-            "快捷键可在“快捷键与运行设置”中修改。")
+        QMessageBox.information(self, f"使用说明 · 点巡 v{APP_VERSION}",
+            f"点巡 v{APP_VERSION} — 自动点击与场景编排工作台\n\n"
+            "1. 添加点位：点击后在屏幕上选位置；连续采点按 Esc 结束；右侧可切换鼠标/键盘/滚轮/文本/脚本动作。\n"
+            "2. 拖拽点位行可排序，坐标旁准星可一键重采，... 菜单支持批量启用与批量修改间隔。\n"
+            "3. 相对窗口坐标：在运行栏切换坐标系并拾取目标窗口，拖动或缩放窗口依然精准执行。\n"
+            "4. 变量与切换规则：支持候选值预设、快捷切换与运行态按变量/窗口/进程/时段/像素色值热切换方案。\n"
+            "5. 悬浮控制条支持快捷切换方案与变量；修改自动原子保存并保留备份；设置页支持检查新版本更新。")
 
     def refresh_scripts(self):
         directory = self.data_dir / "scripts"
@@ -1105,6 +1843,14 @@ class UIFunc(QMainWindow):
         if current in self.scripts:
             self.choice_script.setCurrentText(current)
         del blocker
+        if hasattr(self, "choice_point_script"):
+            p_blocker = QSignalBlocker(self.choice_point_script)
+            cur_ps = self.choice_point_script.currentText()
+            self.choice_point_script.clear()
+            self.choice_point_script.addItems(self.scripts)
+            if cur_ps in self.scripts:
+                self.choice_point_script.setCurrentText(cur_ps)
+            del p_blocker
 
     def get_script_path(self):
         name = self.choice_script.currentText()
@@ -1119,17 +1865,11 @@ class UIFunc(QMainWindow):
         self.config.sync()
 
     def OnBtOpenScriptFilesButton(self):
-        if not self.scripts:
-            self.set_status("暂无脚本", "请先录制一组操作。")
-            return
-        if self.data_dir.resolve() != Path(to_abs_path()).resolve():
-            self.set_status("脚本目录", str(self.data_dir / "scripts"))
-            return
-        from UIFileDialogFunc import FileDialog
-        scripts_map["current_index"] = self.choice_script.currentIndex()
-        FileDialog().show()
+        dialog = ScriptManagerDialog(self.data_dir / "scripts", self.choice_script.currentText(), self)
+        dialog.exec()
         self.refresh_scripts()
-        self.choice_script.setCurrentIndex(scripts_map["current_index"])
+        if dialog.selected_name and dialog.selected_name in self.scripts:
+            self.choice_script.setCurrentText(dialog.selected_name)
 
     def OnBtrunButton(self):
         if self.state in (State.RUNNING, State.PAUSE_RUNNING):
@@ -1233,6 +1973,29 @@ class UIFunc(QMainWindow):
             self.hotkey_set_btn = None
             self.update_state(State.IDLE)
 
+    @staticmethod
+    def _canonical_hotkey(key_name: str) -> str:
+        return canonical_combo(key_name)
+
+    def _find_profile_by_hotkey(self, key_name: str):
+        canon = self._canonical_hotkey(key_name)
+        if not canon:
+            return None
+        for name, profile in self.multiclick_profiles.items():
+            hk = profile.get("switch_hotkey", "")
+            if hk and self._canonical_hotkey(hk) == canon:
+                return name
+        return None
+
+    def _find_variable_by_hotkey(self, key_name: str):
+        canon = self._canonical_hotkey(key_name)
+        if not canon:
+            return None
+        for var_name, hk in self.store.variable_hotkeys.items():
+            if hk and self._canonical_hotkey(hk) == canon:
+                return var_name
+        return None
+
     def _dispatch_hotkey(self, key_name):
         if self._hotkey_being_set:
             if key_name == "escape":
@@ -1240,6 +2003,9 @@ class UIFunc(QMainWindow):
                 return True
             if key_name in (value for key, value in self._hotkeys.items() if key != self._hotkey_being_set):
                 self.hotkey_hint.setText("该快捷键已被其他操作使用，请重新输入。")
+                return True
+            if self._find_profile_by_hotkey(key_name) or self._find_variable_by_hotkey(key_name):
+                self.hotkey_hint.setText("该快捷键已被方案或变量切换键占用，请重新输入。")
                 return True
             self._hotkeys[self._hotkey_being_set] = key_name
             for key, config_key in (("script_start", "StartHotKey"), ("script_stop", "StopHotKey"),
@@ -1256,6 +2022,18 @@ class UIFunc(QMainWindow):
             return True
         action = next((key for key, value in self._hotkeys.items() if value == key_name), None)
         if not action:
+            if not self.pick_overlay and not QApplication.activeModalWidget():
+                if self.state in (State.IDLE, State.MULTI_RUNNING):
+                    var_target = self._find_variable_by_hotkey(key_name)
+                    if var_target and self.cycle_scene_variable(var_target) is not None:
+                        return True
+                if self.state == State.IDLE:
+                    profile_target = self._find_profile_by_hotkey(key_name)
+                    if profile_target:
+                        self.load_selected_multiclick_profile(profile_target)
+                        self.set_status("已切换方案", profile_target)
+                        self.append_log(f"快捷键已切换至方案「{profile_target}」")
+                        return True
             return False
         if QApplication.activeModalWidget():
             return True
@@ -1318,7 +2096,7 @@ class UIFunc(QMainWindow):
                 return
         if self.state == State.RECORDING:
             content = copy.deepcopy(event.__dict__)
-            if event.event_type == "EM" and not flag_multiplemonitor:
+            if event.event_type == "EM" and not is_multiple_monitor():
                 content["action"] = [f"{value}%" for value in event.action]
             content["type"] = "event"
             self.record.append(content)
@@ -1346,9 +2124,13 @@ class UIFunc(QMainWindow):
             event.ignore()
             self.set_status("正在停止任务，完成后可退出")
             return
+        if self._update_thread and self._update_thread.isRunning():
+            self._update_thread.wait(500)
         if self.pick_overlay:
             self.pick_overlay.close()
         self._close_point_markers()
+        if self.scene_rules_dialog:
+            self.scene_rules_dialog.close()
         if self.floating_control:
             self.floating_control.close()
         if self._hooks_enabled:

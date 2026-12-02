@@ -28,7 +28,9 @@ import Recorder
 from Util.Global import State
 from Util.MultiClickClass import ClickPoint, execute_click
 from Util.Profiles import normalize_profile
+from Util.Rules import EnvironmentSnapshot
 from Util.Screen import logical_to_physical
+from Util.ScriptManagerDialog import ScriptManagerDialog
 
 
 class CounterTarget(QWidget):
@@ -37,6 +39,7 @@ class CounterTarget(QWidget):
         self.setWindowTitle("点巡验证专用点击计数器")
         self.resize(300, 160)
         self.events = []
+        self.positions = []
         self.setStyleSheet("background:#edf5e8;color:#2e5733;font:14px 'Microsoft YaHei UI';")
         layout = QVBoxLayout(self)
         text = QLabel("专用验证窗口\n点击只累加计数")
@@ -51,22 +54,27 @@ class CounterTarget(QWidget):
     def event(self, event):
         if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
             self.events.append(int(event.button().value))
+            if hasattr(event, "position"):
+                pos = event.position()
+                self.positions.append((round(pos.x()), round(pos.y())))
             self.counter_label.setText(f"{len(self.events)} 次按下")
         return super().event(event)
 
 
 class Verification:
-    def __init__(self, output, hold):
+    def __init__(self, output, hold, capture_only=False):
         self.output = Path(output).resolve()
         self.output.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(prefix="点巡-desktop-")
-        self.w = UIFunc(QApplication.instance(), data_dir=self.temp.name, enable_hooks=True)
+        self.w = UIFunc(QApplication.instance(), data_dir=self.temp.name, enable_hooks=not capture_only)
         self.w.player.setVolume(0)
         self.hold = hold
+        self.capture_only = capture_only
         self.last_command = None
         self.report = {"isolated_data": "temporary directory; local path omitted", "checks": {}, "captures": {}}
         self.key_trace = []
-        Recorder.set_callback(self.trace_key)
+        if not capture_only:
+            Recorder.set_callback(self.trace_key)
         self.seed_demo()
         self.w.move(45, 55)
         self.w.show()
@@ -112,11 +120,59 @@ class Verification:
         self.write_report()
 
     def initial_capture(self):
-        self.capture()
-        self.report["ready"] = True
+        try:
+            self.capture()
+            self.report["ready"] = True
+            self.write_report()
+            if self.capture_only:
+                self.run_capture_only()
+            elif not self.hold:
+                self.run_native()
+        except Exception:
+            self.report["native_status"] = "failed"
+            self.report["native_error"] = traceback.format_exc()
+            self.write_report()
+            if not self.hold:
+                self.w.close()
+                QApplication.instance().quit()
+
+    def run_capture_only(self):
+        self.w.apply_scene_config(
+            variables={"场景": "日常", "阶段": "1"},
+            variable_presets={"场景": ["日常", "副本", "挂机"]},
+            variable_hotkeys={"场景": "ctrl+alt+1"},
+            rules=[
+                {"name": "日常巡检规则", "enabled": True, "target_profile": "页面巡检",
+                 "conditions": [{"kind": "variable", "operator": "eq", "key": "场景", "value": "日常"}]},
+                {"name": "按钮亮绿自动点", "enabled": True, "target_profile": "表单重复操作", "interval_scale": 0.8,
+                 "conditions": [
+                     {"kind": "window_title", "operator": "contains", "value": "Chrome"},
+                     {"kind": "pixel_color", "operator": "eq", "x": 846, "y": 362, "value": "#23734D", "tolerance": 15},
+                 ]},
+            ],
+            auto_switch=True,
+            pause_when_unmatched=True,
+            profile_hotkeys={"页面巡检": "ctrl+1", "表单重复操作": "ctrl+2"},
+        )
+        self.w.show_scene_rules()
+        self.w.scene_rules_dialog.tabs.setCurrentIndex(1)
+        self.w.scene_rules_dialog.rule_list.setCurrentRow(1)
+        QApplication.processEvents()
+        self.capture("workbench-rules", self.w.scene_rules_dialog)
+        self.w.scene_rules_dialog.close()
+
+        self.w.toggle_float_panel()
+        QApplication.processEvents()
+        self.capture("workbench-floating", self.w.floating_control)
+        self.w.restore_workbench()
+        self.w.add_click_point(0, 0, name="确认提交", action_kind="key", key_combo="ctrl+enter", interval_ms=500)
+        self.w._select_workbench_point(1)
+        self.capture("workbench-desktop")
+        self.report["checks"]["ui_layout_captures"] = True
+        self.report["native_status"] = "capture_only_passed"
         self.write_report()
-        if not self.hold:
-            self.run_native()
+        self.w.close()
+        QApplication.instance().quit()
 
     def poll_commands(self):
         try:
@@ -208,7 +264,10 @@ class Verification:
         if self.w.runthread:
             self.w.stop_script()
         self.target.close()
-        win32api.SetCursorPos(self.saved_cursor)
+        try:
+            win32api.SetCursorPos(self.saved_cursor)
+        except Exception:
+            pass
         self.write_report()
         if not self.hold:
             self.w.close()
@@ -330,7 +389,88 @@ class Verification:
         assert self.w.btrun.isEnabled()
         self.report["checks"]["script_error_visible_and_state_restored"] = True
         self.capture("workbench-script-error")
+
+        # Verify isolated script manager dialog works in temporary data_dir
+        mgr = ScriptManagerDialog(Path(self.temp.name) / "scripts", parent=self.w)
+        assert mgr.list_widget.count() >= 1
+        mgr.close()
+        self.report["checks"]["isolated_script_manager"] = True
+
+        # Verify live variable hot-switching on real Windows clicks inside CounterTarget
         self.w.show_page(0)
+        self.w.multiclick_profiles["热切A"] = normalize_profile({
+            "countdown": 0, "corner_stop": False,
+            "points": [{"name": "左侧点", "x": x - 45, "y": y, "interval_ms": 40, "jitter_px": 2, "hold_ms": 10}],
+        })
+        self.w.multiclick_profiles["热切B"] = normalize_profile({
+            "countdown": 0, "corner_stop": False,
+            "points": [{"name": "右侧点", "x": x + 45, "y": y, "interval_ms": 40}],
+        })
+        self.w._refresh_profile_list()
+        self.w.load_selected_multiclick_profile("热切A")
+        self.w.apply_scene_config(
+            variables={"场景": "A"},
+            rules=[
+                {"name": "切到A", "enabled": True, "target_profile": "热切A",
+                 "conditions": [{"kind": "variable", "operator": "eq", "key": "场景", "value": "A"}]},
+                {"name": "切到B", "enabled": True, "target_profile": "热切B",
+                 "conditions": [{"kind": "variable", "operator": "eq", "key": "场景", "value": "B"}]},
+            ],
+            auto_switch=True,
+            pause_when_unmatched=True,
+        )
+        self.w.environment_sampler = lambda vars_dict: EnvironmentSnapshot(variables=vars_dict)
+        pos_before = len(self.target.positions)
+        self.w.start_multiclick()
+        started = time.monotonic()
+        while len(self.target.positions) <= pos_before and time.monotonic() - started < 1.5:
+            yield 20
+        assert len(self.target.positions) > pos_before, self.w._logs
+        left_x = self.target.positions[-1][0]
+
+        pos_mid = len(self.target.positions)
+        self.w.set_scene_variable("场景", "B")
+        started = time.monotonic()
+        while (len(self.target.positions) <= pos_mid or self.w.running_profile_name != "热切B") and time.monotonic() - started < 1.5:
+            yield 20
+        assert self.w.running_profile_name == "热切B", (self.w.running_profile_name, self.w._logs)
+        assert len(self.target.positions) > pos_mid
+        right_x = self.target.positions[-1][0]
+        assert right_x > left_x + 30, (left_x, right_x)
+
+        # Unmatched variable pauses clicking automatically
+        self.w.set_scene_variable("场景", "NONE")
+        started = time.monotonic()
+        while self.w.multiclick_thread and not self.w.multiclick_thread.rule_waiting and time.monotonic() - started < 1.5:
+            yield 20
+        assert self.w.multiclick_thread and self.w.multiclick_thread.rule_waiting
+        paused_clicks = len(self.target.events)
+        yield 160
+        assert len(self.target.events) == paused_clicks
+        self.w.stop_multiclick()
+        started = time.monotonic()
+        while self.w.multiclick_thread and time.monotonic() - started < 1.5:
+            yield 10
+        assert self.w.multiclick_thread is None
+        self.w.environment_sampler = None
+        self.report["checks"]["real_live_variable_hot_switch_and_pause"] = {
+            "left_x": left_x, "right_x": right_x, "paused_clicks": paused_clicks
+        }
+
+        # Capture updated SceneRulesDialog, FloatingControlWindow, and main workbench
+        self.w.show_scene_rules()
+        self.w.scene_rules_dialog.tabs.setCurrentIndex(1)
+        yield 150
+        self.capture("workbench-rules", self.w.scene_rules_dialog)
+        self.w.scene_rules_dialog.close()
+        self.w.toggle_float_panel()
+        yield 150
+        self.capture("workbench-floating", self.w.floating_control)
+        self.w.restore_workbench()
+        self.w.apply_scene_config(variables={"场景": "日常"}, rules=[
+            {"name": "日常模式", "enabled": True, "target_profile": "页面巡检",
+             "conditions": [{"kind": "variable", "operator": "eq", "key": "场景", "value": "日常"}]},
+        ], auto_switch=False, pause_when_unmatched=False)
         self.seed_demo()
         self.capture("workbench-desktop")
 
@@ -339,8 +479,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--capture-only", action="store_true")
     args = parser.parse_args()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    verification = Verification(args.output, args.preview)
+    verification = Verification(args.output, args.preview, capture_only=args.capture_only)
     sys.exit(app.exec())

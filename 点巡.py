@@ -1,38 +1,23 @@
-import os
-import sys
-import math
-import logging
-from pathlib import Path
-from PySide6.QtWidgets import QApplication, QWidget, QSpinBox
-from PySide6.QtCore import Qt, Slot, QRect
-
-import UIFunc
-import Recorder
 import argparse
-from Event import ScriptEvent
+import logging
+import os
+from pathlib import Path
+import sys
+
+from PySide6.QtCore import Slot
+from PySide6.QtWidgets import QApplication
 from loguru import logger
 
+from Event import ScriptEvent
 from Plugin.Manager import PluginManager
+import Recorder
+import UIFunc
 from Util.RunScriptClass import RunScriptCMDClass, StopFlag
 
 
 def to_abs_path(*args):
     root = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(__file__)
     return os.path.join(root, *args)
-
-
-def resize_layout(ui, ratio_w, ratio_h):
-    ui.resize(ui.width() * ratio_w, ui.height() * ratio_h)
-
-    for q_widget in ui.findChildren(QWidget):
-        q_widget.setGeometry(QRect(q_widget.x() * ratio_w,
-                                   q_widget.y() * ratio_h,
-                                   q_widget.width() * ratio_w,
-                                   q_widget.height() * ratio_h))
-        q_widget.setStyleSheet('font-size: ' + str(
-                                math.ceil(9 * min(ratio_h, ratio_w))) + 'px')
-        if isinstance(q_widget, QSpinBox):
-            q_widget.setStyleSheet('padding-left: 7px')
 
 
 def main():
@@ -90,7 +75,11 @@ def single_run(script_path, run_times):
     thread.finished.connect(lambda: eventloop.exit(1 if thread.outcome == 'failed' else 0))
     thread.start()
 
-    sys.exit(eventloop.exec_())
+    try:
+        exit_code = eventloop.exec()
+    finally:
+        Recorder.dispose()
+    sys.exit(exit_code)
 
 
 if __name__ == '__main__':

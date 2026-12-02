@@ -1,119 +1,201 @@
-import re
-import pyperclip
-import win32api
+import ctypes
+from ctypes import wintypes
+import struct
 
-from Event.Event import Event
+import win32api
+import win32con
 from loguru import logger
 
-import ctypes
-import win32con
+from Event.Event import Event
+
 user32 = ctypes.windll.user32
+
 # QApplication selects per-monitor DPI awareness; setting the legacy process
 # mode here prevents Qt from using the correct scaling context.
-numofmonitors = user32.GetSystemMetrics(win32con.SM_CMONITORS)
-# 主屏分辨率
-_primary_mode = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
-SW, SH = _primary_mode.PelsWidth, _primary_mode.PelsHeight
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", MOUSEINPUT),
+        ("ki", KEYBDINPUT),
+        ("hi", HARDWAREINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("_union",)
+    _fields_ = [
+        ("type", wintypes.DWORD),
+        ("_union", _INPUT_UNION),
+    ]
+
+
+user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+user32.SendInput.restype = wintypes.UINT
+
+
+def get_monitor_count():
+    return max(1, int(user32.GetSystemMetrics(win32con.SM_CMONITORS)))
+
+
+def is_multiple_monitor():
+    return get_monitor_count() > 1
+
+
+def get_screen_size():
+    mode = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
+    return int(mode.PelsWidth), int(mode.PelsHeight)
+
+
+# Module-level snapshots kept for backward compatibility with older imports.
+numofmonitors = get_monitor_count()
+SW, SH = get_screen_size()
+
+
+def _send_inputs(items):
+    if not items:
+        return 0
+    array_type = INPUT * len(items)
+    buf = array_type(*items)
+    sent = user32.SendInput(len(items), buf, ctypes.sizeof(INPUT))
+    if sent != len(items):
+        error = ctypes.get_last_error()
+        logger.debug(f"SendInput sent {sent}/{len(items)} events (last_error={error})")
+    return sent
+
+
+def send_mouse_input(flags, dx=0, dy=0, mouse_data=0):
+    data = mouse_data & 0xFFFFFFFF
+    item = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(dx=int(dx), dy=int(dy), mouseData=data, dwFlags=flags, time=0, dwExtraInfo=0),
+    )
+    return _send_inputs([item])
+
+
+def send_key_input(vk_code, key_up=False, extended=False):
+    flags = (KEYEVENTF_EXTENDEDKEY if extended else 0) | (KEYEVENTF_KEYUP if key_up else 0)
+    item = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(wVk=int(vk_code), wScan=0, dwFlags=flags, time=0, dwExtraInfo=0),
+    )
+    return _send_inputs([item])
+
+
+def send_unicode_text(text):
+    """Send Unicode text directly via SendInput without modifying the clipboard."""
+    if not text:
+        return 0
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    items = []
+    for char in normalized:
+        if char == "\n":
+            items.append(INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=win32con.VK_RETURN, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)))
+            items.append(INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=win32con.VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)))
+            continue
+        encoded = char.encode("utf-16-le")
+        for (unit,) in struct.iter_unpack("<H", encoded):
+            items.append(INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=0, wScan=unit, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0)))
+            items.append(INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=0, wScan=unit, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)))
+    return _send_inputs(items)
 
 
 class WindowsEvent(Event):
-    # 改变坐标
-    # pos 为包含横纵坐标的元组
-    # 值为int型:绝对坐标
-    # 值为float型:相对坐标
+    # pos 为包含横纵坐标的元组；int 为绝对坐标，float 为相对坐标
     def changepos(self, pos: tuple):
         if self.event_type == 'EM':
+            sw, sh = get_screen_size()
             x, y = pos
             if isinstance(x, int):
-                self.action[0] = int(x * 65535 / SW)
+                self.action[0] = int(x * 65535 / sw)
             else:
                 self.action[0] = int(x * 65535)
             if isinstance(y, int):
-                self.action[1] = int(y * 65535 / SH)
+                self.action[1] = int(y * 65535 / sh)
             else:
                 self.action[1] = int(y * 65535)
 
-    # 执行操作
     def execute(self, thd=None):
         self.sleep(thd)
 
         if self.event_type == 'EM':
             x, y = self.action
-            # 兼容旧版的绝对坐标
             if isinstance(x, str) and x.endswith('%'):
                 x = float(x[:-1])
             if isinstance(y, str) and y.endswith('%'):
                 y = float(y[:-1])
 
             if self.action == [-1, -1]:
-                # 约定 [-1, -1] 表示鼠标保持原位置不动
                 pass
+            elif isinstance(x, int) and isinstance(y, int):
+                win32api.SetCursorPos([x, y])
             else:
-                # 挪动鼠标 普通做法
-                # ctypes.windll.user32.SetCursorPos(x, y)
-                # or
-                # win32api.SetCursorPos([x, y])
+                nx = int(x * 65535)
+                ny = int(y * 65535)
+                send_mouse_input(win32con.MOUSEEVENTF_ABSOLUTE | win32con.MOUSEEVENTF_MOVE, nx, ny)
 
-                # 更好的兼容 win10 屏幕缩放问题
-                if isinstance(x, int) and isinstance(y, int):
-                    win32api.SetCursorPos([x, y])
-                else:
-                    nx = int(x * 65535)
-                    ny = int(y * 65535)
-                    win32api.mouse_event(win32con.MOUSEEVENTF_ABSOLUTE | win32con.MOUSEEVENTF_MOVE, nx, ny, 0, 0)
-
-            if self.action_type == 'mouse left down':
-                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-            elif self.action_type == 'mouse left up':
-                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-            elif self.action_type == 'mouse right down':
-                win32api.mouse_event(win32con.MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
-            elif self.action_type == 'mouse right up':
-                win32api.mouse_event(win32con.MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
-            elif self.action_type == 'mouse middle down':
-                win32api.mouse_event(win32con.MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0)
-            elif self.action_type == 'mouse middle up':
-                win32api.mouse_event(win32con.MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0)
-            elif self.action_type == 'mouse wheel up':
-                win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, win32con.WHEEL_DELTA, 0)
-            elif self.action_type == 'mouse wheel down':
-                win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, -win32con.WHEEL_DELTA, 0)
-            elif self.action_type == 'mouse move':
-                pass
-            else:
+            mouse_actions = {
+                'mouse left down': (win32con.MOUSEEVENTF_LEFTDOWN, 0),
+                'mouse left up': (win32con.MOUSEEVENTF_LEFTUP, 0),
+                'mouse right down': (win32con.MOUSEEVENTF_RIGHTDOWN, 0),
+                'mouse right up': (win32con.MOUSEEVENTF_RIGHTUP, 0),
+                'mouse middle down': (win32con.MOUSEEVENTF_MIDDLEDOWN, 0),
+                'mouse middle up': (win32con.MOUSEEVENTF_MIDDLEUP, 0),
+                'mouse wheel up': (win32con.MOUSEEVENTF_WHEEL, win32con.WHEEL_DELTA),
+                'mouse wheel down': (win32con.MOUSEEVENTF_WHEEL, -win32con.WHEEL_DELTA),
+            }
+            if self.action_type in mouse_actions:
+                flags, data = mouse_actions[self.action_type]
+                send_mouse_input(flags, mouse_data=data)
+            elif self.action_type != 'mouse move':
                 logger.warning('Unknown mouse event:%s' % self.action_type)
 
         elif self.event_type == 'EK':
             key_code, key_name, extended = self.action
-
-            # shift ctrl alt
-            # if key_code >= 160 and key_code <= 165:
-            #     key_code = int(key_code/2) - 64
-
-            # 不执行热键
-            # if key_name in HOT_KEYS:
-            #     return
-
-            base = 0
-            if extended:
-                base = win32con.KEYEVENTF_EXTENDEDKEY
-
             if self.action_type == 'key down':
-                win32api.keybd_event(key_code, 0, base, 0)
+                send_key_input(key_code, key_up=False, extended=bool(extended))
             elif self.action_type == 'key up':
-                win32api.keybd_event(key_code, 0, base | win32con.KEYEVENTF_KEYUP, 0)
+                send_key_input(key_code, key_up=True, extended=bool(extended))
             else:
-                logger.warning('Unknown keyboard event:', self.action_type)
+                logger.warning('Unknown keyboard event: %s' % self.action_type)
 
         elif self.event_type == 'EX':
-
             if self.action_type == 'input':
-                text = self.action
-                pyperclip.copy(text)
-                # Ctrl+V
-                win32api.keybd_event(162, 0, 0, 0)  # ctrl
-                win32api.keybd_event(86, 0, 0, 0)  # v
-                win32api.keybd_event(86, 0, win32con.KEYEVENTF_KEYUP, 0)
-                win32api.keybd_event(162, 0, win32con.KEYEVENTF_KEYUP, 0)
+                send_unicode_text(self.action)
             else:
                 logger.warning('Unknown extra event:%s' % self.action_type)

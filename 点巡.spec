@@ -4,13 +4,15 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('assets', 'assets'), ('Mondrian.ico', 'assets')],
-    hiddenimports=['pyWinhook.cpyHook', 'win32timezone', 'pyautogui'],
+    hiddenimports=['pyWinhook.cpyHook', 'win32timezone'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # These optional scientific packages are installed on the build machine,
-    # but are not used by the workbench or its Qt widgets.
-    excludes=['numpy', 'pandas', 'scipy', 'matplotlib', 'IPython', 'pytest', 'PyQt5', 'PyQt6'],
+    # Exclude unused scientific/alternative GUI modules to keep the executable lean.
+    excludes=['numpy', 'pandas', 'scipy', 'matplotlib', 'IPython', 'pytest',
+              'PyQt5', 'PyQt6', 'pyautogui', 'qt_material',
+              'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets',
+              'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.Qt3DCore'],
     noarchive=False,
     optimize=0,
 )

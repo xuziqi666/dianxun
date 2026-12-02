@@ -1,171 +1,86 @@
 <div align="center">
 
-# 点巡
+# 点巡 (Dianxun)
+
+**Desktop Automation Workbench for Multi-Profile Clicking, Variable-Driven Routing, and Mixed Actions**
 
 <br>
-<img src="docs/verification-current/workbench-desktop.png" width="80%" alt="点巡工作台" />
+<img src="docs/verification-current/workbench-desktop.png" width="84%" alt="Dianxun v2.0.0 Workbench" />
+<br><br>
+
 <div>
+    <img alt="version" src="https://img.shields.io/badge/version-v2.0.0-23734d">
     <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blueviolet">
+    <img alt="python" src="https://img.shields.io/badge/python-%3E%3D%203.10-green">
+    <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 </div>
-<div>
-    <img alt="language" src="https://img.shields.io/badge/python-%3E%3D%203.7-green">
-</div>
+
 <br>
 
-[简体中文](README.md) | [English](README_en-US.md)
+[简体中文](README.md) | [English](README_en-US.md) | [Changelog](Changelog.md) | [Verification](docs/WORKBENCH_VERIFICATION.md)
 
 </div>
 
-Features:
-  + Manage click profiles with automatic saving, import, export, and undo
-  + Configure point coordinates, mouse buttons, click types, and timing
-  + Pause, stop, use floating controls, and limit runs by clicks, rounds, or duration
-  + Record mouse/keyboard operations
-  + Reproduce operations recorded before
-  + Automate simple, repetitive desktop tasks
+---
 
-Usage:
-  + Free users away from works that are simple and repetitive
-  + You can record the necessary operations once and left the rest of works to computer
+## Highlights in v2.0.0
 
+* **Multi-Profile Workbench & Atomic Storage**: Create, duplicate, rename, import/export, drag-reorder, batch-edit, and undo (`Ctrl+Z`) automation profiles. Saved atomically to `profiles.json5` with automatic `.bak` backup recovery and seamless legacy `config.ini` migration.
+* **5 Action Types**: Mix **Mouse Click** (with random pixel jitter and hold duration), **Keyboard Combo** (click-to-capture with guaranteed modifier release), **Mouse Wheel**, **Clipboard-Free Unicode Text Input** (via Win32 `SendInput`), and **Recorded Script Execution** inside the same profile.
+* **Window-Relative & Proportional Coordinates**: Bind a target window with one click; points automatically track window movement/resizing and pause safely when the target window is minimized or closed.
+* **Variables & Live Auto-Switching Rules**: Define scene variables with preset values, sidebar/floating dropdowns, and live cycle hotkeys. Route automatically between profiles using **Variable**, **Foreground Window Title**, **Process Name**, **Time Range** (including overnight ranges), and **Screen Pixel Color** (with live color picker & swatch preview).
+* **Floating Control Bar & Isolated Script Manager**: Switch profiles and scene variables right from the compact always-on-top bar, highlight the active executing row in real time, and manage recorded JSON5/TXT scripts cleanly in both source and packaged builds.
+* **Non-Blocking Update Checker**: Silently checks GitHub Releases on startup (offline-safe) or on demand from Settings, showing a subtle header badge and release notes dialog when a newer version is available.
 
-# Table of content
+---
 
-- [点巡](#点巡)
-- [Table of content](#table-of-content)
-- [Installation](#installation)
-    - [Bundle with source code](#bundle-with-source-code)
-- [Usage](#usage)
-  - [Basic operation](#basic-operation)
-    - [Desktop mode](#desktop-mode)
-    - [Command line mode](#command-line-mode)
-  - [Tips](#tips)
-  - [Grammar of scripts](#grammar-of-scripts)
-  - [Advanced Operations](#advanced-operations)
-- [Contributors](#contributors)
+## Installation & Packaging
 
-# Installation
+### Prebuilt Windows Binary
+Download `dianxun-v2.0.0-windows-x64.exe` (or `点巡-v2.0.0-windows-x64.exe`) from [Releases](https://github.com/xuziqi666/dianxun/releases). Packaged builds store user data under `%LOCALAPPDATA%\点巡`.
 
-点巡 is written in `Python`. Follow the build instructions below, then launch `dist/点巡.exe` on Windows.
+### Run or Build from Source (Python 3.10+)
 
-### Bundle with source code
-
-```
-1. Install Python 3
-2. Install requirement with pip3
-- (Windows) pip install -r requirements-windows.txt
-- (Linux/MacOS) pip3 install -r requirements-universal.txt
-3. Install pyinstaller
--  pip install pyinstaller
-4. Bundle with pyinstaller
-- (Windows) pyinstaller 点巡.spec
-- (Linux X11) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._xorg" --hidden-import "pynput.mouse._xorg" 点巡.py
-- (Linux Wayland) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._uinput" --hidden-import "pynput.mouse._uinput" 点巡.py
-- (MacOS) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._darwin" --hidden-import "pynput.mouse._darwin" 点巡.py
-```
-
-The executable program would appear at folder `your_poject_location/dist`.
-
-# Usage
-
-## Basic operation
-
-### Desktop mode
-
-1. Click `Record` button to start recording
-
-2. Do anything like clicking mouse or tapping keyboard, which will be recorded
-
-3. Click `Finish` button to stop recording
-
-4. Click `Launch` button to reproduce the operation recorded in step 2
-
-### Command line mode
-
-Run specific script
-```
-> ./点巡 scripts/0314_1452.txt
-```
-
-Run specific script for 3 times
-```
-> ./点巡 scripts/0314_1452.txt -rt 3
-> ./点巡 scripts/0314_1452.txt --runtimes 3
-```
-
-## Tips
-
-1. The program will endlessly run the script if run times is set to `0`
-
-2. The default launch hotkey is `F6`, which functions the same as the launch button. The default stop hotkey is `F9`, which will terminate the running script
-
-3. Only mouse click operation and keyboard operation will be recorded. Mouse trail won't be recorded.
-
-4. A new script file will be generated in directory `scripts` at the end of recording.
-
-5. You can choose the script to run in choice list.
-
-6. The content of script can be edited with reference of `Grammar of script`.
-
-7. In hotkey setting, `Middle` refers mouse middle button and `XButton` refers mouse side button.
-
-8. Due to the limitation of execution speed, the running speed cannot be set too high.
-
-9. In some system environment, there may be circumstances that the mouse events cannot be fully recorded. To settle this, you can run this program as administrator/root.
-
-10. For mac users, make sure that application must be white listed under Enable access for assistive devices. You may also need to whitelist terminal application if running from terminal. If the app crashes, you may try to give write permission for directory `~/.qt_material`.
 ```bash
-chmod -R 770 ~/.qt_material
+# Install dependencies
+# Windows
+pip install -r requirements-windows.txt
+# Linux / macOS
+pip3 install -r requirements-universal.txt
+
+# Launch workbench
+python 点巡.py
+
+# Build single-file executable (optional)
+pip install pyinstaller
+pyinstaller --clean --noconfirm 点巡.spec
 ```
 
-11. For Linux/Mac users, if you have problems recording or executing event after running this program as root, you may refer to [documentation of pynput](https://pynput.readthedocs.io/en/latest/limitations.html)
+---
 
-## Grammar of scripts
-> Assume that the resolution of screen is `1920 * 1080`
+## Default Global Hotkeys
 
-The script is saved in `json5` format, in which each line represents an event
-```json5
-{
-  scripts: [
-    // Press mouse right button at the relative coordinates `(0.05208, 0.1852)`(i.e. absolute coordinates `(100,200)`) after 3000ms
-    {type: "event", event_type: "EM", delay: 3000, action_type: "mouse right down", action: ["0.05208%", "0.1852%"]},
-    // Release mouse right button at the coordinates after 50ms
-    // The mouse event will execute on the position that the cursor is currently in when the coordinate is set to [-1, -1]
-    {type: "event", event_type: "EM", delay: 50, action_type: "mouse right up", action: [-1, -1]},
-    // Press key 'f' after 1000ms
-    {type: "event", event_type: "EK", delay: 1000, action_type: "key down", action: [70, 'F', 0]},
-    // Release key 'f' after 50ms
-    {type: "event", event_type: "EK", delay: 50, action_type: "key up", action: [70, 'F', 0]},
-    // Press mouse left button at the relative coordinates `(0.2604, 0.4630)`(i.e. absolute coordinates `(500,500)`) after 100ms
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse left down", action: ["0.2604%", "0.4630%"]},
-    // Move mouse to the relative coordinates `(0.2604, 0.4630)`(i.e. absolute coordinates `(500,500)`) after 100ms
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse move", action: ["0.2604%", "0.5556%"]},
-    // Release mouse left button at the relative coordinates `(0.3125, 0.5556)`(i.e. absolute coordinates `(600,600)`) after 100ms
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse left up", action: ["0.3125%", "0.5556%"]},
-    // Input 'Hello world' at current coordinate after 100ms
-    {type: "event", event_type: "EX", delay: 100, action_type: "input", action: "你好 world"}
-  ]
-}
+| Hotkey | Action |
+| :--- | :--- |
+| `F4` | Stream pick screen coordinates (`Esc` to stop) |
+| `F7` | Start / Pause / Resume multi-action task |
+| `F8` | Stop multi-action task immediately |
+| `F10` | Start / Pause / Resume script recording |
+| `F6` | Run / Pause / Resume selected script |
+| `F9` | Stop script execution or finish recording |
+| Custom (e.g. `Ctrl+1`) | Switch active profile while idle |
+| Custom (e.g. `Ctrl+Alt+1`) | Cycle variable presets live (idle or running) |
+
+---
+
+## CLI Script Playback & Testing
+
+```bash
+# Run a recorded JSON5/TXT script from CLI (press F9 to stop)
+./点巡.exe scripts/example.json5 --runtimes 3
+
+# Run automated unit tests (44 tests, isolated temp directory)
+python -m unittest discover -s tests -v
 ```
-+ It is recommended to back up script before editing. And make sure to follow the format while editing, otherwise it may result in failure of execution.
 
-## Advanced Operations
-
-See the script grammar section in this document. Workbench verification results are in [docs/WORKBENCH_VERIFICATION.md](docs/WORKBENCH_VERIFICATION.md).
-
-# Contributors
-
-
-
-Developers are welcome to contribute improvements to 点巡.
-
-Thanks to free develop tool provided by JetBrains
-
-<a href="https://www.jetbrains.com/"><img src="jetbrains-variant-2.png" height="80" alt="JetBrains"></a>
-
-----------------------
-
-
-
-
-
+See [README.md](README.md) for detailed Chinese documentation and [docs/WORKBENCH_VERIFICATION.md](docs/WORKBENCH_VERIFICATION.md) for verification evidence.

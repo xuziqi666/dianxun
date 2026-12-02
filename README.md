@@ -1,158 +1,196 @@
 <div align="center">
 
-# 点巡
+# 点巡 (Dianxun)
+
+**面向桌面自动化的多方案连点、变量路由与动作编排工作台**
 
 <br>
-<img src="docs/verification-current/workbench-desktop.png" width="80%" alt="点巡工作台" />
+<img src="docs/verification-current/workbench-desktop.png" width="84%" alt="点巡 v2.0.0 主工作台" />
+<br><br>
 
 <div>
+    <img alt="version" src="https://img.shields.io/badge/version-v2.0.0-23734d">
     <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blueviolet">
+    <img alt="python" src="https://img.shields.io/badge/python-%3E%3D%203.10-green">
+    <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 </div>
-<div>
-    <img alt="language" src="https://img.shields.io/badge/python-%3E%3D%203.7-green">
-</div>
+
 <br>
 
-[简体中文](README.md) | [English](README_en-US.md)
+[简体中文](README.md) | [English](README_en-US.md) | [更新日志](Changelog.md) | [验证记录](docs/WORKBENCH_VERIFICATION.md)
 
 </div>
 
-点巡是桌面自动点击工作台，可管理多个点击方案，按顺序、随机或指定方式重复点击，也可录制并重放鼠标和键盘操作。
+---
 
-- 方案自动保存，支持复制、导入、导出与点位撤销。
-- 点位可设置坐标、鼠标按键、单击/双击及固定或随机间隔。
-- 支持倒计时、点击数/轮数/时长限制、暂停、停止与悬浮控制。
-- 脚本执行失败时显示具体动作位置，并恢复可操作状态。
+## 核心特性
 
+### 1. 多方案工作台与可靠存储
+* **多方案管理**：支持新建、**复制**、重命名、导入/导出多个自动化方案，每个方案可绑定专属全局切换快捷键（如 `Ctrl+1`）。
+* **高效编辑**：支持点位**鼠标拖拽排序**、右侧坐标旁**一键准星重采**、**全部启用/停用**、**批量修改间隔与拟真参数**、以及 `Ctrl+Z` 多步撤销。
+* **原子持久化与自动恢复**：方案、变量与切换规则统一保存在 `profiles.json5`（临时文件 + `os.replace` 原子写入），自动保留 `.bak` 备份并在主文件损坏时自动恢复，同时兼容迁移旧版 `config.ini`。
+* **运行态可视化**：运行期间实时高亮当前正在执行的点位行，支持启动倒计时、按轮数/点击数/时长及组合条件结束、暂停（不计入运行时长）、主屏左上角紧急停止（多屏负坐标不误触）。
 
-# 目录
+### 2. 五类动作混合编排
+单个方案内不再局限于鼠标点击，可自由混排 5 种动作类型：
+* **鼠标点击**：左/右/中键单击与双击，支持随机间隔区间、**随机像素偏移 (`jitter_px`)** 和 **按下保持时长 (`hold_ms`)**。
+* **键盘按键**：单键与组合键（如 `Ctrl+Enter`、`F5`），点击输入框即可直接按键盘录入，异常中断时自动释放所有修饰键。
+* **鼠标滚轮**：支持指定坐标、向上/向下方向与滚动步数。
+* **文本输入**：Windows 端基于 `SendInput` + `KEYEVENTF_UNICODE` 直接输入中英文与换行，**不覆盖系统剪贴板**。
+* **运行脚本**：单步调用 `scripts/` 目录下的录制脚本（JSON5/TXT），打通多点连点与脚本录制体系。
 
-+ [安装](#安装)
-+ [使用方法](#使用方法)
-  + [基本操作](#基本操作)
-  + [提示](#提示)
-  + [脚本语法说明](#脚本语法说明)
-+ [开源贡献者](#开源贡献者)
+### 3. 相对窗口坐标与窗口锚定
+* 支持三种坐标系：**屏幕坐标**、**窗口相对坐标**、**窗口等比缩放**。
+* 一键 **“拾取目标窗口”** 自动记录目标窗口标题、进程名与基准客户区尺寸；目标窗口被拖动或缩放后仍能精准命中。
+* 运行期间若目标窗口最小化或暂时关闭，自动进入“等待目标窗口…”暂停状态，窗口恢复后自动续跑。
 
-# 安装
+### 4. 变量系统与条件自动切换引擎
+* **自定义变量与快捷切换**：支持给变量配置候选值预设（如 `场景: 日常, 副本, 挂机`）和全局轮换快捷键（如 `Ctrl+Alt+1`）；可通过左侧快捷变量卡片、悬浮控制条下拉框或快捷键随时切换，**运行中实时生效**。
+* **五类触发条件**：支持按 **变量**（文本/数值比较）、**前台窗口标题**（包含/等于/正则）、**前台进程名**、**时间段**（支持跨夜如 `22:00-06:00`）、**屏幕像素色值**（带 RGB 容差、色块预览与一键屏幕取色）配置多条有序规则。
+* **运行时热切换**：开启“按规则切换”后，条件变化时无需停止任务即可自动热切换至目标方案，并支持规则级**间隔倍率**、**X/Y 坐标偏移**覆盖及**未命中规则时自动暂停等待**。
 
-点巡使用 `Python` 编写。按下方说明打包后，可直接运行 `dist/点巡.exe`。
+<div align="center">
+  <img src="docs/verification-current/workbench-rules.png" width="76%" alt="变量与自动切换规则" />
+  <br><br>
+  <img src="docs/verification-current/workbench-floating.png" width="76%" alt="悬浮控制条（支持方案与变量快捷切换）" />
+</div>
 
-### 源码打包可执行文件
+### 5. 悬浮控制与脚本录制
+* **自适应悬浮控制条**：置顶精简小窗，支持直接下拉切换方案与场景变量、一键启停与实时状态展示。
+* **脚本录制与独立管理**：支持鼠标/键盘操作录制与循环重放，内置跨环境一致的**脚本管理器**（导入、外部编辑、安全重命名、删除、打开目录）；脚本出错时精确定位到具体动作路径（如 `scripts[1].events[1]`）并自动恢复界面状态。
+* **版本更新检查**：支持启动时后台静默检查 GitHub Releases 最新版本（断网静默跳过，不阻塞离线启动），也可在设置页手动“检查更新”，发现新版本时在顶栏温和提示并可一键打开下载页。
 
-```
-1. 安装 Python3
-2. pip安装依赖
-- (Windows) pip install -r requirements-windows.txt
-- (Linux/MacOS) pip3 install -r requirements-universal.txt
-3. pip安装pyinstaller
--  pip install pyinstaller
-4. pyinstaller打包
-- (Windows) pyinstaller 点巡.spec
-- (Linux X11) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._xorg" --hidden-import "pynput.mouse._xorg" 点巡.py
-- (Linux Wayland) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._uinput" --hidden-import "pynput.mouse._uinput" 点巡.py
-- (MacOS) pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._darwin" --hidden-import "pynput.mouse._darwin" 点巡.py
-```
+---
 
-打包完成后，可执行文件在项目路径的`dist`文件夹内。
+## 目录
 
-# 使用方法
+- [下载与安装](#下载与安装)
+- [快速上手](#快速上手)
+- [默认快捷键](#默认快捷键)
+- [命令行模式与脚本语法](#命令行模式与脚本语法)
+- [测试与验证](#测试与验证)
+- [开源贡献](#开源贡献)
 
-## 基本操作
+---
 
-### 桌面模式
+## 下载与安装
 
-自动点击：创建方案后，用 `添加点位` 或 `F4` 选择屏幕位置，在右侧编辑点位属性。设置执行方式和结束条件后，按 `F7` 开始；运行中 `F7` 暂停或继续，`F8` 停止。默认启用鼠标移到屏幕左上角停止。
+### 方式一：直接下载 Windows 可执行文件（推荐）
+前往本仓库 [Releases](https://github.com/xuziqi666/dianxun/releases) 页面下载最新 `v2.0.0` 版本：
+* `点巡-v2.0.0-windows-x64.exe`（或 `dianxun-v2.0.0-windows-x64.exe`），双击即可运行，无需安装 Python。
+* Windows 打包版会将配置、方案、脚本和日志保存在 `%LOCALAPPDATA%\点巡`；源码运行则保存在项目根目录。
 
-录制与重放：在左侧打开 `脚本录制与运行`，按下面的步骤操作。
+### 方式二：从源码运行或自行打包
 
-1、点击 `录制` 按钮，开始录制。
+**环境要求**：Python 3.10+
 
-2、在计算机上进行任意操作，如点击鼠标、键盘输入，这部分的动作会被记录下来。
-
-3、点击 `结束` 按钮，结束录制。
-
-4、点击 `启动` 按钮，计算机会重复执行一遍第2步中所录制的动作。
-
-### 命令行模式
-
-直接运行指定脚本:
-```
-> ./点巡 scripts/0314_1452.txt
-```
-
-运行指定脚本3次:
-```
-> ./点巡 scripts/0314_1452.txt -rt 3
-> ./点巡 scripts/0314_1452.txt --runtimes 3
-```
-
-## 提示
-
-1、可设置脚本重复执行的次数，如果为 `0` 即为无限循环。
-
-2、默认启动热键为 `F6`，功能等同于 `启动` 按钮；默认终止热键为 `F9`，按下后将会停止正在运行的脚本。
-
-3、录制时只记录鼠标点击动作和键盘动作，不记录鼠标移动轨迹。
-
-4、每次录制结束后都会在 `scripts` 目录下生成一个新的脚本文件。Windows 打包版将配置、方案、脚本和日志保存在 `%LOCALAPPDATA%\点巡`，源码运行则使用项目目录。
-
-5、运行前可以在列表中选择一个需要执行的脚本。
-
-6、`scripts` 下的脚本文件内容可以修改，修改时可参考如下所述 `脚本格式说明`。
-
-7、热键设置中的`Middle`指代鼠标中键，`XButton`指代鼠标侧键
-
-8、由于程序速度受限，当输入的鼠标速度大于一定值时脚本将无法以预期的输入速度执行
-
-9、部分系统环境中，可能出现无法录制完整的鼠标事件的情况，请以管理员身份/root身份运行此工具即可正常使用。
-
-10、使用Mac的用户，需要确保程序在辅助功能白名单，如果使用打包的exec文件，则还需要确保终端也在辅助功能白名单。 如果app程序闪退，请尝试给予`~/.qt_material`目录下文件的写权限:
 ```bash
-chmod -R 770 ~/.qt_material
+# 1. 安装依赖
+# Windows
+pip install -r requirements-windows.txt
+# Linux / macOS
+pip3 install -r requirements-universal.txt
+
+# 2. 直接启动工作台
+python 点巡.py
+
+# 3. 打包单文件可执行程序（可选）
+pip install pyinstaller
+# Windows
+pyinstaller --clean --noconfirm 点巡.spec
+# Linux X11
+pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._xorg" --hidden-import "pynput.mouse._xorg" 点巡.py
+# Linux Wayland
+pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._uinput" --hidden-import "pynput.mouse._uinput" 点巡.py
+# macOS
+pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard._darwin" --hidden-import "pynput.mouse._darwin" 点巡.py
 ```
 
-11、对于Linux/Mac用户，如果在以管理员身份运行后仍然存在无法录制或执行的问题，可以参考[pynput的文档](https://pynput.readthedocs.io/en/latest/limitations.html)
+打包完成后可在 `dist/点巡.exe` 找到生成的可执行文件。
 
-## 脚本语法说明
-> 演示屏幕分辨率为`1920 * 1080`
+---
 
-脚本为 `json5` 格式，每个最内层的jsonobject代表一个事件
+## 快速上手
+
+1. **创建与编辑方案**：在左侧点击 `+` 新建方案（或通过 `...` 复制现有方案），点击 `添加点位 F4` 在屏幕上选取坐标，或从 `...` 菜单添加键盘按键、鼠标滚轮、文本输入、运行脚本等动作。
+2. **调整属性与排序**：选中动作后在右侧编辑动作类型、坐标（可点旁侧准星一键重采）、间隔、随机偏移与按下时长；直接拖动列表行即可调整顺序。
+3. **绑定目标窗口（可选）**：在运行栏将坐标系切换为 `窗口相对坐标` 或 `窗口等比缩放`，点击 `拾取目标窗口` 绑定目标软件。
+4. **配置变量与自动切换（可选）**：点击左侧 `变量与切换规则`，添加变量及候选值（如 `场景 = 日常, 副本, 挂机`），按变量、窗口、时段或屏幕颜色设置规则，勾选 `按规则切换` 后即可在运行中自动热切换方案。
+5. **开始运行**：按 `F7` 启动或暂停/继续，`F8` 立即停止；默认开启主屏左上角紧急停止保护。
+
+---
+
+## 默认快捷键
+
+所有全局快捷键均可在左侧 `快捷键与运行设置` 中自定义，方案切换键与变量轮换键可在 `变量与切换规则` 中直接按键录入：
+
+| 快捷键 | 功能说明 |
+| :--- | :--- |
+| `F4` | 连续采点（单击屏幕逐个添加，按 `Esc` 结束） |
+| `F7` | 自动点击：开始 / 暂停 / 继续 |
+| `F8` | 自动点击：立即停止 |
+| `F10` | 脚本录制：开始 / 暂停 / 继续 |
+| `F6` | 脚本运行：启动 / 暂停 / 继续 |
+| `F9` | 脚本运行/录制：停止并保存 |
+| `Ctrl+S` / `Ctrl+Z` / `Delete` | 保存方案 / 撤销编辑 / 删除选中点位 |
+| 自定义（如 `Ctrl+1`） | 空闲时一键切换到指定方案 |
+| 自定义（如 `Ctrl+Alt+1`） | 空闲或运行中轮换变量候选值并实时触发热切换 |
+
+> **提示**：在 Windows 下如需操作管理员权限运行的目标程序，请右键以管理员身份运行点巡；macOS 需在“辅助功能”中授权。
+
+---
+
+## 命令行模式与脚本语法
+
+### 命令行运行脚本
+```bash
+# 运行指定脚本 1 次（运行期间按 F9 终止）
+./点巡.exe scripts/example.json5
+
+# 运行指定脚本 3 次（0 表示无限循环）
+./点巡.exe scripts/example.json5 --runtimes 3
+```
+
+### JSON5 脚本格式示例
+脚本采用 `json5` 格式（支持 `//` 注释），兼容旧版数组格式，并支持 `sequence`、`if`（插件条件判断）、`goto`、`subroutine`（子脚本调用）等结构：
+
 ```json5
 {
   scripts: [
-    // 开始运行 `3000ms` 后，在屏幕相对坐标 `(0.05208, 0.1852)`即 `(100,200)` 处 `按下鼠标右键`；
+    // 等待 3000ms 后在相对坐标处按下鼠标右键（[-1, -1] 表示鼠标当前位置）
     {type: "event", event_type: "EM", delay: 3000, action_type: "mouse right down", action: ["0.05208%", "0.1852%"]},
-    // 等待 `50ms` 后在相同位置 `抬起鼠标右键`；
-    // 横纵坐标为[-1, -1]时，表示在鼠标当前所在位置执行操作。
     {type: "event", event_type: "EM", delay: 50, action_type: "mouse right up", action: [-1, -1]},
-    // 等待 `1000ms` 后 `按下f键`；
-    {type: "event", event_type: "EK", delay: 1000, action_type: "key down", action: [70, 'F', 0]},
-    // 等待 `50ms` 后 `抬起f键`；
-    {type: "event", event_type: "EK", delay: 50, action_type: "key up", action: [70, 'F', 0]},
-    // 等待 `100ms` 后，在屏幕相对坐标 `(0.2604, 0.4630)`即 `(500, 500)` 处 `按下鼠标左键`；
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse left down", action: ["0.2604%", "0.4630%"]},
-    // 等待 `100ms` 后，鼠标移动至相对坐标 `(0.2604, 0.5556)`即 `(500, 600)` 位置；
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse move", action: ["0.2604%", "0.5556%"]},
-    // 等待 `100ms` 后，在屏幕相对坐标 `(0.3125, 0.5556)`即 `(600, 600)` 处 `抬起鼠标左键`；
-    {type: "event", event_type: "EM", delay: 100, action_type: "mouse left up", action: ["0.3125%", "0.5556%"]},
-    // 等待 `100ms` 后，在当前位置输入 `你好 world` 文字。
-    {type: "event", event_type: "EX", delay: 100, action_type: "input", action: "你好 world"}
+    // 按下并抬起 F 键
+    {type: "event", event_type: "EK", delay: 1000, action_type: "key down", action: [70, "F", 0]},
+    {type: "event", event_type: "EK", delay: 50, action_type: "key up", action: [70, "F", 0]},
+    // 直接输入 Unicode 文本（Windows 端不覆盖剪贴板）
+    {type: "event", event_type: "EX", delay: 100, action_type: "input", action: "你好 点巡"}
   ]
 }
 ```
 
+---
 
-## 高级功能
+## 测试与验证
 
-脚本语法见本说明中的“脚本语法说明”章节。工作台验证记录见 [docs/WORKBENCH_VERIFICATION.md](docs/WORKBENCH_VERIFICATION.md)。
+```bash
+# 编译检查
+python -m compileall -q UIFunc.py UIWorkbench.py Util Event Recorder Plugin 点巡.py
 
+# 单元测试（隔离临时数据目录，不修改本地配置）
+python -m unittest discover -s tests -v
 
-# 开源贡献者
+# 桌面 UI 截图渲染检查（无需输入注入）
+python tools/verify_workbench_ui.py --output docs/verification-current --capture-only
 
+# 完整 Windows 桌面真实输入验证（在解锁状态的本机 PowerShell 中运行）
+python tools/verify_workbench_ui.py --output docs/verification-current
+```
 
-如果您是开发者，欢迎基于点巡源码参与改进。
+详细验证记录见 [docs/WORKBENCH_VERIFICATION.md](docs/WORKBENCH_VERIFICATION.md)。
 
-感谢 JetBrains 免费提供开发工具
+---
 
-<a href="https://www.jetbrains.com/"><img src="jetbrains-variant-2.png" height="80" alt="JetBrains"></a>
+## 开源贡献
+
+欢迎提交 Issue 或 Pull Request 参与改进点巡。本项目基于 MIT 协议开源，详见 [LICENSE](LICENSE)。

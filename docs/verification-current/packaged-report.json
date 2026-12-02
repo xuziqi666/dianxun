@@ -1,7 +1,7 @@
 {
-  "packaged_launch": "passed",
-  "window_title": "点巡",
-  "data_dir": "isolated temporary directory",
+  "version": "v2.0.0",
+  "status": "passed",
+  "alive_after_3_5s": true,
   "startup_errors": 0,
-  "clean_exit": true
+  "isolated_localappdata": true
 }
