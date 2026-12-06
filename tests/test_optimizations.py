@@ -567,26 +567,26 @@ class OptimizationTests(unittest.TestCase):
         self.assertFalse(is_newer_version("not-a-version", "2.0.0"))
 
         info = parse_release_info({
-            "tag_name": "v2.1.0",
-            "html_url": "https://github.com/xuziqi666/dianxun/releases/tag/v2.1.0",
+            "tag_name": "v2.2.0",
+            "html_url": "https://github.com/xuziqi666/dianxun/releases/tag/v2.2.0",
             "body": "新增定时任务与托盘常驻",
             "assets": [
                 {"name": "source.zip", "browser_download_url": "https://example.com/source.zip"},
-                {"name": "dianxun-v2.1.0-windows-x64.exe", "browser_download_url": "https://example.com/dianxun-v2.1.0-windows-x64.exe"},
+                {"name": "dianxun-v2.2.0-windows-x64.exe", "browser_download_url": "https://example.com/dianxun-v2.2.0-windows-x64.exe"},
             ],
         })
-        self.assertEqual(info.version, "2.1.0")
-        self.assertEqual(info.tag_name, "v2.1.0")
-        self.assertTrue(info.download_url.endswith("dianxun-v2.1.0-windows-x64.exe"))
+        self.assertEqual(info.version, "2.2.0")
+        self.assertEqual(info.tag_name, "v2.2.0")
+        self.assertTrue(info.download_url.endswith("dianxun-v2.2.0-windows-x64.exe"))
 
         # Silent check with newer release shows header pill without modal popup
         self.window._manual_update_check = False
         self.window._on_update_checked(info, "")
         self.assertTrue(self.window.bt_update_notice.isVisible())
-        self.assertIn("v2.1.0", self.window.bt_update_notice.text())
+        self.assertIn("v2.2.0", self.window.bt_update_notice.text())
 
         # Ignoring version hides header pill on subsequent silent checks
-        self.window.config.setValue("Config/IgnoredUpdateVersion", "2.1.0")
+        self.window.config.setValue("Config/IgnoredUpdateVersion", "2.2.0")
         self.window.bt_update_notice.hide()
         self.window._manual_update_check = False
         self.window._on_update_checked(info, "")
@@ -597,6 +597,35 @@ class OptimizationTests(unittest.TestCase):
             self.window._manual_update_check = False
             self.window._on_update_checked(None, "offline")
             popup.assert_not_called()
+
+    def test_apple_hig_menu_bar_collapsible_panes_status_capsule_and_popups(self):
+        # 6 native top-level menus exposed in QMenuBar
+        menu_titles = [act.text() for act in self.window.menuBar().actions()]
+        self.assertEqual(menu_titles, ["文件", "编辑", "方案", "运行", "视图", "帮助"])
+
+        # Collapsible sidebar & inspector keep toolbar buttons and View menu text in sync
+        self.assertTrue(self.window.sidebar_frame.isVisible())
+        self.window.toggle_sidebar()
+        self.assertFalse(self.window.sidebar_frame.isVisible())
+        self.assertEqual(self.window.act_toggle_sidebar.text(), "显示侧边栏")
+        self.window.toggle_sidebar()
+        self.assertTrue(self.window.sidebar_frame.isVisible())
+        self.assertEqual(self.window.act_toggle_sidebar.text(), "隐藏侧边栏")
+
+        self.window.toggle_inspector()
+        self.assertFalse(self.window.inspector_scroll.isVisible())
+        self.assertEqual(self.window.act_toggle_inspector.text(), "显示检查器")
+        self.window.toggle_inspector()
+        self.assertTrue(self.window.inspector_scroll.isVisible())
+
+        # Dual-encoded status capsule (shape + semantic state property)
+        self.window.set_status("测试异常", "模拟错误", error=True)
+        self.assertEqual(self.window.status_capsule.property("statusState"), "error")
+        self.assertEqual(self.window.runtime_dot.text(), "▲")
+
+        # All workbench comboboxes receive native Apple popup styling
+        self.assertTrue(bool(self.window.choice_run_limit.property("_appleComboStyled")))
+        self.assertTrue(bool(self.window.choice_multiclick_mode.property("_appleComboStyled")))
 
 
 if __name__ == "__main__":

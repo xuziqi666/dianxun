@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  product-version: -v2.0.0
-  tag_name: v2.0.0
+  product-version: -v2.1.0
+  tag_name: v2.1.0
 
 jobs:
   build-windows:

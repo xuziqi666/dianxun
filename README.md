@@ -5,11 +5,11 @@
 **面向桌面自动化的多方案连点、变量路由与动作编排工作台**
 
 <br>
-<img src="docs/verification-current/workbench-desktop.png" width="84%" alt="点巡 v2.0.0 主工作台" />
+<img src="docs/verification-current/workbench-desktop.png" width="86%" alt="点巡 v2.1.0 Apple HIG 主工作台" />
 <br><br>
 
 <div>
-    <img alt="version" src="https://img.shields.io/badge/version-v2.0.0-23734d">
+    <img alt="version" src="https://img.shields.io/badge/version-v2.1.0-0066cc">
     <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blueviolet">
     <img alt="python" src="https://img.shields.io/badge/python-%3E%3D%203.10-green">
     <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
@@ -24,6 +24,12 @@
 ---
 
 ## 核心特性
+
+### 0. v2.1.0 全新 Apple HIG 桌面仪器界面
+* **统一顶部工具栏 + 居中实时状态胶囊**：移除底部运行栏，将「运行状态胶囊」（符号 `●/▶/⏸/▲` + 色彩 + 边框双编码）与「停止 / 开始运行」移至顶部工具栏，右上角保留单一苹果钴蓝主操作按钮（`#0066CC`），窗口拖至屏幕底边外也随时可控。
+* **原生菜单栏与可折叠三栏分栏**：内置 6 组顶部菜单（`文件 / 编辑 / 方案 / 运行 / 视图 / 帮助`），三栏支持 1px 细分割拖拽及一键折叠侧边栏（`Ctrl+Alt+S`）与检查器（`Ctrl+Alt+I`）。
+* **全量 WCAG AA/AAA 高可读性体系**：正文提升至 `13px`，消除 8–10px 超小微字与低对比浅灰，21/21 组文本与控件色彩均达 WCAG AA/AAA；坐标、编号与间隔统一使用等宽字体；检查器拆分为三张白底圆角卡片，1240×790 首屏全量展示无滚动条。
+* **原生 macOS Pop-Up 下拉菜单 & Liquid Glass 深色悬浮胶囊**：全软件下拉框升级为 `⌃⌄` 双箭头按钮与透明柔和阴影弹窗（零黑角、圆角蓝条 + 当前项左侧对勾 `✓`）；悬浮控制条进化为深炭灰磨砂 HUD 胶囊，在亮色网页或深色游戏窗口上方均清晰醒目。
 
 ### 1. 多方案工作台与可靠存储
 * **多方案管理**：支持新建、**复制**、重命名、导入/导出多个自动化方案，每个方案可绑定专属全局切换快捷键（如 `Ctrl+1`）。
@@ -76,9 +82,10 @@
 ## 下载与安装
 
 ### 方式一：直接下载 Windows 可执行文件（推荐）
-前往本仓库 [Releases](https://github.com/xuziqi666/dianxun/releases) 页面下载最新 `v2.0.0` 版本：
-* `点巡-v2.0.0-windows-x64.exe`（或 `dianxun-v2.0.0-windows-x64.exe`），双击即可运行，无需安装 Python。
+前往本仓库 [Releases](https://github.com/xuziqi666/dianxun/releases) 页面下载最新 `v2.1.0` 版本：
+* `点巡-v2.1.0-windows-x64.exe`（或 `dianxun-v2.1.0-windows-x64.exe`），双击即可运行，无需安装 Python。
 * Windows 打包版会将配置、方案、脚本和日志保存在 `%LOCALAPPDATA%\点巡`；源码运行则保存在项目根目录。
+* 从 `v2.0.0` 升级至 `v2.1.0` 完全兼容现有方案、变量与规则，启动后会自动发现新版本提示。
 
 ### 方式二：从源码运行或自行打包
 
@@ -133,6 +140,7 @@ pyinstaller -F -w --add-data "./assets:assets" --hidden-import "pynput.keyboard.
 | `F6` | 脚本运行：启动 / 暂停 / 继续 |
 | `F9` | 脚本运行/录制：停止并保存 |
 | `Ctrl+S` / `Ctrl+Z` / `Delete` | 保存方案 / 撤销编辑 / 删除选中点位 |
+| `Ctrl+Alt+S` / `Ctrl+Alt+I` | 显示或隐藏左侧边栏 / 右侧检查器 |
 | 自定义（如 `Ctrl+1`） | 空闲时一键切换到指定方案 |
 | 自定义（如 `Ctrl+Alt+1`） | 空闲或运行中轮换变量候选值并实时触发热切换 |
 
