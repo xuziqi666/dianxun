@@ -2,14 +2,15 @@
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
-    QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout,
-    QWidget,
+    QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit,
+    QListView, QListWidget, QMenu, QPushButton, QScrollArea, QSizePolicy,
+    QSpinBox, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate,
+    QVBoxLayout, QWidget,
 )
 
 from Util.Keys import canonical_combo, format_key_combo, normalize_key_combo
@@ -177,6 +178,224 @@ def _toolbar_divider():
     sep.setObjectName("toolbarDivider")
     sep.setFixedSize(1, 22)
     return sep
+
+
+class AppleComboItemDelegate(QStyledItemDelegate):
+    """macOS Pop-Up Menu item renderer: rounded cobalt highlight pill + leading checkmark, zero Fusion border."""
+
+    def __init__(self, combo: QComboBox, dark: bool = False, parent=None):
+        super().__init__(parent)
+        self._combo = combo
+        self._dark = dark
+
+    def sizeHint(self, option, index):
+        text = str(index.data(Qt.DisplayRole) or "")
+        fm = option.fontMetrics
+        width = int(fm.horizontalAdvance(text) * 1.08) + 50
+        return QSize(max(width, 124), 32)
+
+    def paint(self, painter: QPainter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        rect = QRectF(option.rect).adjusted(1.5, 1.5, -1.5, -1.5)
+        enabled = bool(option.state & QStyle.State_Enabled)
+        active = enabled and bool(option.state & (QStyle.State_MouseOver | QStyle.State_Selected))
+        is_current = index.row() == self._combo.currentIndex()
+
+        if active:
+            fill = QColor("#0A6EE1") if self._dark else QColor("#0066CC")
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(rect, 6.0, 6.0)
+
+        # Leading checkmark on currently active option (Apple HIG Menus › Toggled items)
+        if is_current:
+            if active:
+                check_color = QColor("#FFFFFF")
+            elif not enabled:
+                check_color = QColor("#6E7787") if self._dark else QColor("#9AA2AE")
+            else:
+                check_color = QColor("#5AC8FA") if self._dark else QColor("#0066CC")
+            pen = QPen(check_color, 1.75, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            painter.setPen(pen)
+            cx = rect.left() + 9.0
+            cy = rect.center().y()
+            path = QPainterPath()
+            path.moveTo(cx, cy + 0.5)
+            path.lineTo(cx + 3.4, cy + 3.8)
+            path.lineTo(cx + 9.4, cy - 3.6)
+            painter.drawPath(path)
+
+        text = str(index.data(Qt.DisplayRole) or "")
+        if active:
+            text_color = QColor("#FFFFFF")
+        elif not enabled:
+            text_color = QColor("#6E7787") if self._dark else QColor("#8C94A0")
+        else:
+            text_color = QColor("#F3F5F8") if self._dark else QColor("#1D1D1F")
+
+        font = QFont(option.font)
+        if active or is_current:
+            font.setWeight(QFont.DemiBold)
+        painter.setFont(font)
+        painter.setPen(text_color)
+
+        text_rect = rect.adjusted(26.0, 0.0, -10.0, 0.0)
+        elided = painter.fontMetrics().elidedText(text, Qt.ElideRight, int(text_rect.width()))
+        painter.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine, elided)
+        painter.restore()
+
+
+class _ComboPopupContainerFilter(QObject):
+    """Keeps Windows QComboBox popup frameless, translucent, shadowed, and sized cleanly on every open."""
+
+    def __init__(self, combo: QComboBox, view: QListView, dark: bool = False):
+        super().__init__(combo)
+        self._combo = combo
+        self._view = view
+        self._dark = dark
+        self._shadow_installed = False
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Show:
+            watched.setObjectName("appleComboContainer")
+            watched.setWindowFlags(
+                Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+            )
+            watched.setAttribute(Qt.WA_TranslucentBackground, True)
+            watched.setStyleSheet("QFrame#appleComboContainer { background: transparent; border: 0; }")
+            lay = watched.layout()
+            if lay is not None:
+                lay.setContentsMargins(10, 6, 10, 14)
+                lay.setSpacing(0)
+            if not self._shadow_installed:
+                shadow = QGraphicsDropShadowEffect(self._view)
+                shadow.setBlurRadius(22)
+                shadow.setOffset(0, 6)
+                shadow.setColor(QColor(0, 0, 0, 125) if self._dark else QColor(15, 23, 42, 46))
+                self._view.setGraphicsEffect(shadow)
+                self._shadow_installed = True
+
+            # Compute generous width/height so zero text is ever elided or scrolled off
+            bold_font = QFont(self._view.font())
+            bold_font.setWeight(QFont.DemiBold)
+            from PySide6.QtGui import QFontMetrics
+            fm = QFontMetrics(bold_font)
+            max_text = 0
+            count = self._combo.count()
+            for i in range(count):
+                max_text = max(max_text, fm.horizontalAdvance(self._combo.itemText(i)))
+            target_w = max(self._combo.width() + 20, max_text + 54, 132)
+            max_vis = max(1, self._combo.maxVisibleItems())
+            visible_rows = min(max(count, 1), max_vis)
+            needs_scroll = count > max_vis
+            self._view.setVerticalScrollBarPolicy(
+                Qt.ScrollBarAsNeeded if needs_scroll else Qt.ScrollBarAlwaysOff
+            )
+            target_h = visible_rows * 32 + 12
+            self._view.setFixedSize(target_w, target_h)
+            if not needs_scroll:
+                self._view.scrollToTop()
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(0, self._view.scrollToTop)
+            watched.setFixedSize(target_w + 20, target_h + 20)
+
+            # Align cleanly below the combobox (accounting for 10px transparent shadow margin)
+            below = self._combo.mapToGlobal(QPointF(0, self._combo.height()).toPoint())
+            x = below.x() - 10
+            y = below.y() - 2
+            screen = QApplication.screenAt(below) or QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                if y + watched.height() > avail.bottom():
+                    above = self._combo.mapToGlobal(QPointF(0, 0).toPoint())
+                    y = max(avail.top(), above.y() - watched.height() + 6)
+                x = max(avail.left(), min(x, avail.right() - watched.width()))
+            watched.move(x, y)
+        return False
+
+
+def style_apple_combobox(combo: QComboBox, dark: bool = None):
+    """Apply genuine Apple macOS Pop-Up menu rendering to any QComboBox (no black corners, no Fusion outline)."""
+    if not isinstance(combo, QComboBox) or combo.property("_appleComboStyled"):
+        return
+    if dark is None:
+        dark = combo.objectName() == "hudCombo"
+    combo.setProperty("_appleComboStyled", True)
+    view = QListView(combo)
+    view.setObjectName("appleComboViewDark" if dark else "appleComboView")
+    view.setFrameShape(QFrame.NoFrame)
+    view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    view.setMouseTracking(True)
+    view.setSpacing(0)
+    view.setUniformItemSizes(True)
+    view.setItemDelegate(AppleComboItemDelegate(combo, dark=dark, parent=view))
+    if dark:
+        view.setStyleSheet(
+            "QListView#appleComboViewDark {"
+            " background-color: #232832; color: #F3F5F8;"
+            " border: 1px solid #3E4656; border-radius: 10px; padding: 5px; outline: 0; }"
+            "QListView#appleComboViewDark::viewport { background: transparent; }"
+        )
+    else:
+        view.setStyleSheet(
+            "QListView#appleComboView {"
+            " background-color: #FFFFFF; color: #1D1D1F;"
+            " border: 1px solid #CFD5DF; border-radius: 10px; padding: 5px; outline: 0; }"
+            "QListView#appleComboView::viewport { background: transparent; }"
+        )
+    combo.setView(view)
+
+    container = view.window()
+    if container is not None and container is not combo and container is not view:
+        container.setObjectName("appleComboContainer")
+        container.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        container.setAttribute(Qt.WA_TranslucentBackground, True)
+        container.setStyleSheet("QFrame#appleComboContainer { background: transparent; border: 0; }")
+        lay = container.layout()
+        if lay is not None:
+            lay.setContentsMargins(10, 6, 10, 14)
+            lay.setSpacing(0)
+        flt = _ComboPopupContainerFilter(combo, view, dark=dark)
+        container.installEventFilter(flt)
+        combo._apple_popup_filter = flt
+
+
+def style_apple_menu(menu: QMenu):
+    """Make QMenu rounded corners clean and transparent on Windows (zero black corners)."""
+    if not isinstance(menu, QMenu) or menu.property("_appleMenuStyled"):
+        return
+    menu.setProperty("_appleMenuStyled", True)
+    menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    menu.setAttribute(Qt.WA_TranslucentBackground, True)
+
+
+class _ApplePopupPolisher(QObject):
+    """Application-level event filter ensuring every QComboBox & QMenu gets Apple popup styling automatically."""
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype in (QEvent.Polish, QEvent.Show):
+            if isinstance(obj, QComboBox):
+                style_apple_combobox(obj)
+            elif isinstance(obj, QMenu):
+                style_apple_menu(obj)
+        return False
+
+
+def install_apple_popups(root=None):
+    """Install global Apple popup polisher on QApplication and immediately style existing widgets."""
+    app = QApplication.instance()
+    if app is not None and not getattr(app, "_apple_popup_polisher", None):
+        polisher = _ApplePopupPolisher(app)
+        app.installEventFilter(polisher)
+        app._apple_popup_polisher = polisher
+    if root is not None:
+        for combo in root.findChildren(QComboBox):
+            style_apple_combobox(combo)
+        for menu in root.findChildren(QMenu):
+            style_apple_menu(menu)
 
 
 class KeyCaptureEdit(QLineEdit):
@@ -490,6 +709,7 @@ class FloatingControlWindow(QWidget):
         self.stop_button.clicked.connect(owner.stop_multiclick)
         self.expand_button.clicked.connect(owner.restore_workbench)
         self._quick_var_name = ""
+        install_apple_popups(self)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -834,13 +1054,15 @@ def build_workbench(owner):
 
     options_layout = QHBoxLayout()
     options_layout.setContentsMargins(0, 0, 0, 0)
-    options_layout.setSpacing(6)
+    options_layout.setSpacing(5)
     owner.choice_multiclick_mode = QComboBox()
     owner.choice_multiclick_mode.setObjectName("plainCombo")
+    owner.choice_multiclick_mode.setSizeAdjustPolicy(QComboBox.AdjustToContents)
     for value, title in MODE_LABELS.items():
         owner.choice_multiclick_mode.addItem(title, value)
     owner.choice_run_limit = QComboBox()
     owner.choice_run_limit.setObjectName("plainCombo")
+    owner.choice_run_limit.setSizeAdjustPolicy(QComboBox.AdjustToContents)
     for text, value in (("手动停止", "none"), ("完成轮数", "rounds"),
                         ("点击次数", "clicks"), ("运行时长", "duration"), ("组合条件", "custom")):
         owner.choice_run_limit.addItem(text, value)
@@ -848,9 +1070,10 @@ def build_workbench(owner):
     owner.spin_run_limit.setObjectName("compactSpin")
     owner.spin_run_limit.setRange(1, 9999999)
     owner.spin_run_limit.setButtonSymbols(QAbstractSpinBox.NoButtons)
-    owner.spin_run_limit.setMaximumWidth(82)
+    owner.spin_run_limit.setMaximumWidth(68)
     owner.choice_coord_mode = QComboBox()
     owner.choice_coord_mode.setObjectName("plainCombo")
+    owner.choice_coord_mode.setSizeAdjustPolicy(QComboBox.AdjustToContents)
     for value, text in COORD_MODE_LABELS.items():
         owner.choice_coord_mode.addItem(text, value)
     owner.choice_coord_mode.setToolTip("选择绝对屏幕坐标，或绑定目标窗口使用相对/等比坐标")
@@ -1108,6 +1331,7 @@ def build_workbench(owner):
     owner.workbench_splitter.setStretchFactor(1, 1)
     owner.workbench_splitter.setStretchFactor(2, 0)
     owner.workbench_splitter.setSizes([226, 696, 318])
+    install_apple_popups(owner)
 
 
 WORKBENCH_STYLE = """
@@ -1145,14 +1369,15 @@ QMenuBar::item:selected, QMenuBar::item:pressed {
 QMenu {
     background: #FFFFFF;
     color: #1D1D1F;
-    border: 1px solid #D5DAE2;
-    border-radius: 8px;
-    padding: 5px;
+    border: 1px solid #D3D8E2;
+    border-radius: 10px;
+    padding: 6px;
     font-size: 13px;
 }
 QMenu::item {
-    padding: 6px 24px 6px 12px;
-    border-radius: 5px;
+    padding: 6px 26px 6px 12px;
+    border-radius: 6px;
+    margin: 1px 0;
 }
 QMenu::item:selected {
     background: #0066CC;
@@ -1164,7 +1389,7 @@ QMenu::item:disabled {
 QMenu::separator {
     height: 1px;
     background: #E6E8EE;
-    margin: 4px 8px;
+    margin: 5px 10px;
 }
 
 /* Unified Top Toolbar */
@@ -1647,27 +1872,42 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabl
     border-color: #E5E8EE;
 }
 QComboBox#plainCombo {
-    border: 1px solid #DCE0E8;
+    border: 1px solid #D6DBE4;
+    border-bottom-color: #C4CBD6;
     background: #FFFFFF;
-    border-radius: 6px;
-    min-height: 26px;
+    border-radius: 7px;
+    min-height: 27px;
     padding: 0 8px;
     font-size: 12.5px;
     color: #1D1D1F;
 }
 QComboBox#plainCombo:hover {
+    background: #FAFBFC;
     border-color: #B4BCC8;
 }
-QComboBox::drop-down { border: 0; width: 22px; }
-QComboBox::down-arrow { image: url(__DOWN_ICON__); width: 12px; height: 12px; }
-QComboBox QAbstractItemView {
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    border: 0;
+    width: 21px;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+QComboBox::down-arrow { image: url(__UPDOWN_ICON__); width: 13px; height: 13px; }
+QListView#appleComboView {
     background: #FFFFFF;
     color: #1D1D1F;
-    border: 1px solid #CFD5DF;
-    border-radius: 7px;
-    padding: 4px;
-    selection-background-color: #0066CC;
-    selection-color: #FFFFFF;
+    border: 1px solid #D3D8E2;
+    border-radius: 10px;
+    padding: 5px;
+    outline: 0;
+}
+QListView#appleComboViewDark {
+    background: #232832;
+    color: #F3F5F8;
+    border: 1px solid #3D4554;
+    border-radius: 10px;
+    padding: 5px;
     outline: 0;
 }
 
@@ -1798,7 +2038,7 @@ QComboBox#hudCombo:hover {
     background: #333A47;
     border-color: #556072;
 }
-QComboBox#hudCombo::down-arrow { image: url(__DOWN_LIGHT_ICON__); width: 12px; height: 12px; }
+QComboBox#hudCombo::down-arrow { image: url(__UPDOWN_LIGHT_ICON__); width: 13px; height: 13px; }
 QPushButton#hudPrimary {
     background: #0A6EE1;
     border: 1px solid #2A86EE;
@@ -1837,3 +2077,5 @@ _icon_root = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / 
 WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__CHECK_ICON__", (_icon_root / "check.svg").as_posix())
 WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__DOWN_ICON__", (_icon_root / "chevron-down.svg").as_posix())
 WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__DOWN_LIGHT_ICON__", (_icon_root / "chevron-down-light.svg").as_posix())
+WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__UPDOWN_ICON__", (_icon_root / "chevron-up-down.svg").as_posix())
+WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__UPDOWN_LIGHT_ICON__", (_icon_root / "chevron-up-down-light.svg").as_posix())

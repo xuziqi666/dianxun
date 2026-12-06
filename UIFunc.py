@@ -23,7 +23,8 @@ import Recorder
 from Event import ScriptEvent, is_multiple_monitor
 from Plugin.Manager import PluginManager
 from UIWorkbench import (FloatingControlWindow, PointRow, WORKBENCH_STYLE,
-                         build_workbench, button, field, icon, label)
+                         build_workbench, button, field, icon,
+                         install_apple_popups, label)
 from Util.Global import State
 from Util.Keys import canonical_combo, format_key_combo
 from Util.MultiClickClass import ClickPoint, MultiClickClass, ResolvedRunPlan, describe_point_action, execute_click
@@ -117,6 +118,7 @@ class UIFunc(QMainWindow):
         self._build_settings_dialog()
         self._connect_workbench()
         self._build_menu_bar()
+        install_apple_popups(self)
         self.player = QSoundEffect(self)
         self.player.setVolume(self.volumeSlider.value() / 100)
         self.volumeSlider.valueChanged.connect(lambda value: self.player.setVolume(value / 100))
