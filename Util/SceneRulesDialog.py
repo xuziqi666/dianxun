@@ -190,9 +190,9 @@ class ConditionEditorDialog(QDialog):
         if text and not text.startswith("#") and len(text) == 6:
             text = "#" + text
         valid = QColor.isValidColorName(text)
-        bg = text if valid else "#f5f7f2"
+        bg = text if valid else "#F3F4F6"
         self.color_swatch.setStyleSheet(
-            f"background:{bg}; border:1px solid #b6c3ab; border-radius:4px;"
+            f"background:{bg}; border:1px solid #B7BEC8; border-radius:5px;"
         )
 
     def _on_kind_changed(self):
@@ -330,10 +330,10 @@ class SceneRulesDialog(QDialog):
         self.match_result_label.setWordWrap(True)
         footer.addWidget(self.bt_test_match)
         footer.addWidget(self.match_result_label, 1)
-        self.bt_apply = button("保存并生效", "play", "primaryButton")
         self.bt_close = button("关闭")
-        footer.addWidget(self.bt_apply)
+        self.bt_apply = button("保存并生效", "check", "primaryButton")
         footer.addWidget(self.bt_close)
+        footer.addWidget(self.bt_apply)
         root.addLayout(footer)
 
         self.check_auto_switch.toggled.connect(self._mark_dirty)

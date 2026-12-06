@@ -116,6 +116,7 @@ class UIFunc(QMainWindow):
         self._build_script_page()
         self._build_settings_dialog()
         self._connect_workbench()
+        self._build_menu_bar()
         self.player = QSoundEffect(self)
         self.player.setVolume(self.volumeSlider.value() / 100)
         self.volumeSlider.valueChanged.connect(lambda value: self.player.setVolume(value / 100))
@@ -123,7 +124,7 @@ class UIFunc(QMainWindow):
         self.setWindowTitle("点巡")
         window_icon = get_assets_path("Mondrian.ico")
         self.setWindowIcon(QIcon(window_icon if Path(window_icon).exists() else to_abs_path("Mondrian.ico")))
-        self.setFont(QFont("Microsoft YaHei UI", 9))
+        self.setFont(QFont("Microsoft YaHei UI", 10))
         self._configure_logging()
         PluginManager.reload()
         if enable_hooks:
@@ -175,6 +176,8 @@ class UIFunc(QMainWindow):
         self.bt_settings.clicked.connect(self.show_run_settings)
         self.bt_run_options.clicked.connect(self.show_run_settings)
         self.bt_help.clicked.connect(self.show_help)
+        self.bt_toggle_sidebar.clicked.connect(self.toggle_sidebar)
+        self.bt_toggle_inspector.clicked.connect(self.toggle_inspector)
         self.choice_multiclick_mode.activated.connect(self._change_mode)
         self.choice_run_limit.activated.connect(self._change_limit_type)
         self.spin_run_limit.editingFinished.connect(self._change_limit_value)
@@ -222,10 +225,80 @@ class UIFunc(QMainWindow):
         self._shortcuts = []
         for keys, method in (("Ctrl+S", self.save_current_multiclick_profile),
                              ("Ctrl+Z", self.undo_multiclick_edit),
+                             ("Ctrl+Alt+S", self.toggle_sidebar),
+                             ("Ctrl+Alt+I", self.toggle_inspector),
                              ("Delete", self._delete_shortcut)):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.activated.connect(method)
             self._shortcuts.append(shortcut)
+
+    def _build_menu_bar(self):
+        bar = self.menuBar()
+        bar.clear()
+
+        file_menu = bar.addMenu("文件")
+        file_menu.addAction("新建方案…", self.new_multiclick_profile)
+        file_menu.addAction("导入方案…", self.import_multiclick_profile)
+        file_menu.addAction("导出方案…", self.export_multiclick_profile)
+        file_menu.addSeparator()
+        file_menu.addAction("保存当前方案", self.save_current_multiclick_profile)
+        file_menu.addAction("管理录制脚本…", self.OnBtOpenScriptFilesButton)
+        file_menu.addSeparator()
+        file_menu.addAction("退出", self.close)
+
+        edit_menu = bar.addMenu("编辑")
+        edit_menu.addAction("撤销编辑", self.undo_multiclick_edit)
+        edit_menu.addSeparator()
+        edit_menu.addAction("添加点击点位", self.pick_click_point)
+        edit_menu.addAction("连续采点", self.start_stream_pick_points)
+        edit_menu.addAction("添加键盘按键动作", lambda: self.add_non_click_action("key"))
+        edit_menu.addAction("添加鼠标滚轮动作", lambda: self.add_non_click_action("wheel"))
+        edit_menu.addAction("添加文本输入动作", lambda: self.add_non_click_action("text"))
+        edit_menu.addSeparator()
+        edit_menu.addAction("批量修改间隔与拟真…", self.show_batch_edit_dialog)
+        edit_menu.addAction("删除选中点位", self.delete_selected_click_point)
+
+        profile_menu = bar.addMenu("方案")
+        profile_menu.addAction("复制当前方案", self.duplicate_current_multiclick_profile)
+        profile_menu.addAction("重命名方案…", self.rename_multiclick_profile)
+        profile_menu.addAction("删除当前方案…", self.delete_current_multiclick_profile)
+        profile_menu.addSeparator()
+        profile_menu.addAction("变量与自动切换规则…", self.show_scene_rules)
+
+        run_menu = bar.addMenu("运行")
+        run_menu.addAction("开始 / 暂停运行", self.toggle_multiclick_start)
+        run_menu.addAction("停止运行", self.stop_multiclick)
+        run_menu.addSeparator()
+        run_menu.addAction("预览屏幕点位标记", self.show_point_markers)
+        run_menu.addAction("运行与快捷键设置…", self.show_run_settings)
+        run_menu.addAction("查看运行记录…", self.show_multiclick_log)
+
+        view_menu = bar.addMenu("视图")
+        self.act_toggle_sidebar = view_menu.addAction("隐藏侧边栏", self.toggle_sidebar)
+        self.act_toggle_inspector = view_menu.addAction("隐藏检查器", self.toggle_inspector)
+        view_menu.addSeparator()
+        view_menu.addAction("切换至悬浮控制", self.toggle_float_panel)
+        view_menu.addSeparator()
+        view_menu.addAction("自动点击工作台", lambda: self.show_page(0))
+        view_menu.addAction("脚本录制与运行", lambda: self.show_page(1))
+
+        help_menu = bar.addMenu("帮助")
+        help_menu.addAction("点巡使用说明", self.show_help)
+        help_menu.addAction("检查更新…", lambda: self.check_for_updates(manual=True))
+
+    def toggle_sidebar(self):
+        visible = not self.sidebar_frame.isVisible()
+        self.sidebar_frame.setVisible(visible)
+        self.bt_toggle_sidebar.setChecked(visible)
+        if hasattr(self, "act_toggle_sidebar"):
+            self.act_toggle_sidebar.setText("隐藏侧边栏" if visible else "显示侧边栏")
+
+    def toggle_inspector(self):
+        visible = not self.inspector_scroll.isVisible()
+        self.inspector_scroll.setVisible(visible)
+        self.bt_toggle_inspector.setChecked(visible)
+        if hasattr(self, "act_toggle_inspector"):
+            self.act_toggle_inspector.setText("隐藏检查器" if visible else "显示检查器")
 
     def _build_script_page(self):
         layout = QVBoxLayout(self.script_tab)
@@ -495,7 +568,7 @@ class UIFunc(QMainWindow):
             count = len(profile["points"])
             hk = format_key_combo(profile.get("switch_hotkey", ""))
             hk_tag = f"  [{hk}]" if hk else ""
-            item = QListWidgetItem(icon("copy"), f"{name}{hk_tag}   {count or '—'}")
+            item = QListWidgetItem(icon("layers"), f"{name}{hk_tag}   {count or '—'}")
             item.setData(Qt.UserRole, name)
             item.setToolTip(f"{name}（快捷键：{hk}）" if hk else name)
             self.profile_list_widget.addItem(item)
@@ -504,7 +577,7 @@ class UIFunc(QMainWindow):
         del blocker
         self.workbench_task_title.setText(self.active_profile_name)
         self.workbench_task_title.setToolTip(self.active_profile_name)
-        self.profile_list_widget.setMaximumHeight(max(105, min(280, len(self.multiclick_profiles) * 44 + 4)))
+        self.profile_list_widget.setMaximumHeight(max(115, min(280, len(self.multiclick_profiles) * 46 + 8)))
 
     def primary_quick_variable(self):
         for key, presets in self.store.variable_presets.items():
@@ -584,7 +657,7 @@ class UIFunc(QMainWindow):
         for index, point in enumerate(self.multiclick_points):
             item = QListWidgetItem()
             item.setData(Qt.UserRole, index)
-            item.setSizeHint(QSize(100, 72))
+            item.setSizeHint(QSize(100, 68))
             self.point_list_widget.addItem(item)
             row = PointRow(index, point, coord_mode=coord_mode)
             row.selected.connect(self._select_workbench_point)
@@ -1589,7 +1662,25 @@ class UIFunc(QMainWindow):
         if detail is not None:
             self.runtime_detail.setText(detail)
             self.runtime_detail.setToolTip(detail)
-        self.runtime_dot.setStyleSheet(f"color:{'#b34f41' if error else '#4a8655'}")
+        if error:
+            status_state, glyph, dot_color = "error", "▲", "#C62828"
+        elif self.state == State.MULTI_RUNNING and self.multiclick_thread and (
+            self.multiclick_thread.pause_flag
+            or self.multiclick_thread.rule_waiting
+            or self.multiclick_thread.window_waiting
+        ):
+            status_state, glyph, dot_color = "paused", "⏸", "#9A5700"
+        elif self.state in (State.MULTI_RUNNING, State.RUNNING, State.RECORDING):
+            status_state, glyph, dot_color = "running", "▶", "#146C38"
+        else:
+            status_state, glyph, dot_color = "ready", "●", "#0066CC"
+        self.runtime_dot.setText(glyph)
+        self.runtime_dot.setStyleSheet(f"color:{dot_color}; background: transparent;")
+        if hasattr(self, "status_capsule") and self.status_capsule.property("statusState") != status_state:
+            self.status_capsule.setProperty("statusState", status_state)
+            self.status_capsule.style().unpolish(self.status_capsule)
+            self.status_capsule.style().polish(self.status_capsule)
+            self.status_capsule.update()
         self.runtime_title.setToolTip(title)
         if hasattr(self, "script_status_label") and self.pages.currentIndex() == 1:
             self.script_status_label.setText(title)
@@ -1700,7 +1791,7 @@ class UIFunc(QMainWindow):
         if self.floating_control is None:
             self.floating_control = FloatingControlWindow(self)
             screen = QApplication.primaryScreen().availableGeometry()
-            self.floating_control.move(screen.center().x() - 410, screen.top() + 30)
+            self.floating_control.move(screen.center().x() - 412, screen.top() + 30)
         self.floating_control.sync()
         self.floating_control.show()
         self.floating_control.raise_()
@@ -1715,9 +1806,13 @@ class UIFunc(QMainWindow):
 
     def show_page(self, index):
         self.pages.setCurrentIndex(index)
-        self.breadcrumb_label.setText("工作台   ›   脚本运行" if index else "工作台   ›   自动点击")
+        self.breadcrumb_label.setText("脚本录制与运行" if index else "自动点击")
         self.bt_workbench_export.setVisible(index == 0)
         self.bt_workbench_float.setVisible(index == 0)
+        if hasattr(self, "bt_toggle_sidebar"):
+            self.bt_toggle_sidebar.setVisible(index == 0)
+            self.bt_toggle_inspector.setVisible(index == 0)
+            self.bt_profile_more.setVisible(index == 0)
 
     def _auto_check_update_enabled(self) -> bool:
         raw = self.config.value("Config/AutoCheckUpdate", True)

@@ -1,0 +1,25 @@
+{
+  "isolated_data": "temporary directory; local path omitted",
+  "checks": {
+    "ui_layout_captures": true
+  },
+  "captures": {
+    "workbench-desktop": {
+      "path": "workbench-desktop.png",
+      "width": 1240,
+      "height": 790
+    },
+    "workbench-rules": {
+      "path": "workbench-rules.png",
+      "width": 820,
+      "height": 580
+    },
+    "workbench-floating": {
+      "path": "workbench-floating.png",
+      "width": 820,
+      "height": 68
+    }
+  },
+  "ready": true,
+  "native_status": "capture_only_passed"
+}

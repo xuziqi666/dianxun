@@ -1,14 +1,15 @@
-"""点巡工作台的 Qt widgets；状态统一保存在 UIFunc。"""
+"""点巡工作台的 Qt widgets（Apple HIG 桌面仪器风格重构版）；状态统一保存在 UIFunc。"""
 from pathlib import Path
 import sys
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
-    QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout,
+    QWidget,
 )
 
 from Util.Keys import canonical_combo, format_key_combo, normalize_key_combo
@@ -21,20 +22,28 @@ ICONS = {
     "logo": '<path d="M5 4v16M5 7h8a5 5 0 0 1 0 10h-2M9 12h9m-3-3 3 3-3 3"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "target": '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
-    "play": '<path d="m9 5 11 7-11 7Z"/>',
-    "pause": '<path d="M8 5v14M16 5v14"/>',
-    "stop": '<rect x="6" y="6" width="12" height="12" rx="1"/>',
-    "copy": '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M15 8V4H4v11h4"/>',
-    "key": '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.1m4 0h.1m4 0h.1M7 14h10"/>',
-    "help": '<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 5m0 3h.01"/>',
-    "mouse": '<rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 3v6"/>',
-    "window": '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18m-6 3h3"/>',
-    "settings": '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="white"/><circle cx="15" cy="17" r="3" fill="white"/>',
-    "undo": '<path d="m8 4-5 5 5 5M3 9h11a6 6 0 0 1 0 12"/>',
-    "up": '<path d="m5 14 7-7 7 7"/>',
-    "down": '<path d="m5 10 7 7 7-7"/>',
-    "dots": '<circle cx="5" cy="12" r=".8"/><circle cx="12" cy="12" r=".8"/><circle cx="19" cy="12" r=".8"/>',
-    "log": '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+    "play": '<path d="m8.5 5.5 10.5 6.5-10.5 6.5Z"/>',
+    "pause": '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
+    "stop": '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+    "check": '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+    "copy": '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15 8.5V5.5a1.5 1.5 0 0 0-1.5-1.5h-8A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15h3"/>',
+    "layers": '<path d="m12 4 8 4.5-8 4.5-8-4.5Z"/><path d="m4 12.5 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/>',
+    "import": '<path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M4.5 16.5v2a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-2"/>',
+    "export": '<path d="M12 15V4m0 0-4 4m4-4 4 4"/><path d="M4.5 16.5v2a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-2"/>',
+    "key": '<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.1m4 0h.1m4 0h.1M7 14h10"/>',
+    "help": '<circle cx="12" cy="12" r="9"/><path d="M9.2 9.2a2.8 2.8 0 0 1 5.6 0c0 1.8-2.8 1.9-2.8 4.3m0 3.2h.01"/>',
+    "mouse": '<rect x="6.5" y="2.5" width="11" height="19" rx="5.5"/><path d="M12 4v5.5"/>',
+    "window": '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18m-6 4h3.5"/>',
+    "float": '<rect x="3" y="5" width="18" height="14" rx="2.5"/><rect x="11" y="11" width="7.5" height="5.5" rx="1.2"/>',
+    "sidebar": '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9 4.5v15"/>',
+    "inspector": '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M15 4.5v15"/>',
+    "settings": '<path d="M4 7.5h16M4 16.5h16"/><circle cx="9" cy="7.5" r="2.6" fill="#ffffff"/><circle cx="15" cy="16.5" r="2.6" fill="#ffffff"/>',
+    "rules": '<path d="M4 7h9m4 0h3M4 12h3m4 0h9M4 17h11m4 0h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
+    "undo": '<path d="m8 5-4.5 4.5L8 14M3.5 9.5H14a5.5 5.5 0 0 1 0 11"/>',
+    "up": '<path d="m6 14.5 6-6 6 6"/>',
+    "down": '<path d="m6 9.5 6 6 6-6"/>',
+    "dots": '<circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/>',
+    "log": '<rect x="4.5" y="3.5" width="15" height="17" rx="2.2"/><path d="M8 8.5h8M8 12.2h8M8 15.9h5"/>',
 }
 
 _QT_KEY_NAMES = {
@@ -80,10 +89,11 @@ def qt_key_event_to_combo(event) -> str:
     return canonical_combo("+".join(parts))
 
 
-def icon(name, color="#687b66"):
+def icon(name, color="#4A515B"):
+    glyph = ICONS.get(name, ICONS["copy"])
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
-           f'viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.6" '
-           f'stroke-linecap="round" stroke-linejoin="round">{ICONS[name]}</svg>')
+           f'viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.65" '
+           f'stroke-linecap="round" stroke-linejoin="round">{glyph}</svg>')
     pixmap = QPixmap(48, 48)
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
@@ -98,9 +108,9 @@ def color_swatch_icon(hex_color: str, size: int = 14) -> QIcon:
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
-    painter.setPen(QPen(QColor("#b6c3ab"), 2))
+    painter.setPen(QPen(QColor("#B7BEC8"), 2))
     painter.setBrush(QColor(hex_color if QColor.isValidColorName(hex_color) else "#ffffff"))
-    painter.drawRoundedRect(2, 2, size * 2 - 4, size * 2 - 4, 4, 4)
+    painter.drawRoundedRect(2, 2, size * 2 - 4, size * 2 - 4, 5, 5)
     painter.end()
     pixmap.setDevicePixelRatio(2)
     return QIcon(pixmap)
@@ -113,13 +123,28 @@ def label(text, name="", parent=None):
     return widget
 
 
-def button(text="", symbol=None, name="", tooltip=None):
+def button(text="", symbol=None, name="", tooltip=None, icon_color=None):
     widget = QPushButton(text)
     widget.setObjectName(name)
     widget.setCursor(Qt.PointingHandCursor)
     if symbol:
-        widget.setIcon(icon(symbol, "#ffffff" if name == "primaryButton" else "#76846e"))
-        widget.setIconSize(QSize(16, 16))
+        if icon_color is None:
+            if name in ("primaryButton", "hudPrimary"):
+                icon_color = "#FFFFFF"
+            elif name == "secondaryAccentButton":
+                icon_color = "#004FA3"
+            elif name == "updatePill":
+                icon_color = "#0051A8"
+            elif name == "dangerButton":
+                icon_color = "#C62828"
+            elif name == "hudDanger":
+                icon_color = "#FF8A80"
+            elif name == "hudGhost":
+                icon_color = "#E5E9F0"
+            else:
+                icon_color = "#4A515B"
+        widget.setIcon(icon(symbol, icon_color))
+        widget.setIconSize(QSize(15, 15))
     if tooltip:
         widget.setToolTip(tooltip)
     return widget
@@ -127,12 +152,31 @@ def button(text="", symbol=None, name="", tooltip=None):
 
 def field(title, control):
     container = QWidget()
+    container.setObjectName("fieldContainer")
     layout = QVBoxLayout(container)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(4)
     layout.addWidget(label(title, "fieldLabel"))
     layout.addWidget(control)
     return container
+
+
+def _inspector_card(title=None):
+    card = QFrame()
+    card.setObjectName("inspectorCard")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(11, 8, 11, 9)
+    layout.setSpacing(6)
+    if title:
+        layout.addWidget(label(title, "cardHeading"))
+    return card, layout
+
+
+def _toolbar_divider():
+    sep = QFrame()
+    sep.setObjectName("toolbarDivider")
+    sep.setFixedSize(1, 22)
+    return sep
 
 
 class KeyCaptureEdit(QLineEdit):
@@ -227,61 +271,78 @@ class PointRow(QWidget):
         self.index = index
         self.setObjectName("pointRow")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 8, 7, 8)
-        layout.setSpacing(8)
+        layout.setContentsMargins(10, 9, 8, 9)
+        layout.setSpacing(10)
+
         order = label(f"{index + 1:02d}", "pointOrder")
-        order.setFixedWidth(19)
+        order.setFixedWidth(22)
+        order.setAlignment(Qt.AlignCenter)
+
         self.enabled_check = QCheckBox()
         self.enabled_check.setAccessibleName(f"启用 {point.name}")
         self.enabled_check.setChecked(point.enabled)
-        self.enabled_check.setFixedWidth(19)
+        self.enabled_check.setFixedWidth(22)
         self.enabled_check.clicked.connect(lambda value: self.enabledChanged.emit(index, value))
+
         identity = QVBoxLayout()
         identity.setSpacing(3)
+        name_row = QHBoxLayout()
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.setSpacing(6)
         name = label(point.name, "pointName")
         name.setMinimumWidth(50)
         name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         name.setToolTip(point.name)
+        self.active_badge = label("▶ 执行中", "runningBadge")
+        self.active_badge.hide()
+        name_row.addWidget(name, 1)
+        name_row.addWidget(self.active_badge)
 
         kind = getattr(point, "action_kind", "click") or "click"
         if kind in ("click", "wheel"):
             prefix = "相对 " if coord_mode != "screen" else ""
             coords_text = f"{prefix}{point.x}, {point.y}"
             if getattr(point, "jitter_px", 0):
-                coords_text += f" ±{point.jitter_px}"
+                coords_text += f"  ±{point.jitter_px}px"
         elif kind == "key":
-            coords_text = f"按键：{format_key_combo(point.key_combo) or '未设置'}"
+            coords_text = f"按键  {format_key_combo(point.key_combo) or '未设置'}"
         elif kind == "text":
             raw = (point.text_value or "").replace("\n", " ")
-            coords_text = f"文本：{raw[:18] + ('…' if len(raw) > 18 else '')}" if raw else "文本：空"
+            coords_text = f"文本  {raw[:18] + ('…' if len(raw) > 18 else '')}" if raw else "文本  空"
         else:
-            coords_text = f"脚本：{point.script_name or '未选择'}"
+            coords_text = f"脚本  {point.script_name or '未选择'}"
         coords = label(coords_text, "pointCoordinates")
-        identity.addWidget(name)
+        identity.addLayout(name_row)
         identity.addWidget(coords)
 
         action_text = describe_point_action(point)
         action = label(action_text, "pointAction")
-        action.setFixedWidth(86)
+        action.setFixedWidth(120)
+        action.setFixedHeight(26)
+        action.setAlignment(Qt.AlignCenter)
         action.setToolTip(action_text)
+
         low = point.interval_min_ms or point.interval_ms
         high = point.interval_max_ms or point.interval_ms
         interval_text = f"{low} ms" if low == high else f"{low / 1000:g}–{high / 1000:g} s"
         interval = label(interval_text, "pointInterval")
-        interval.setFixedWidth(84)
+        interval.setFixedWidth(82)
+        interval.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         extra_tip = f" · 按下 {point.hold_ms} ms" if getattr(point, "hold_ms", 0) else ""
         interval.setToolTip(f"间隔 {low}～{high} 毫秒{extra_tip}")
+
         self.test_button = button("", "play", "iconButton", f"测试 {point.name}")
         self.test_button.setFixedSize(28, 28)
         self.test_button.setAccessibleName(f"测试 {point.name}")
         self.test_button.clicked.connect(lambda: self.testRequested.emit(index))
+
         layout.addWidget(order)
         layout.addWidget(self.enabled_check)
         layout.addLayout(identity, 1)
         layout.addWidget(action)
         layout.addWidget(interval)
         layout.addWidget(self.test_button)
-        for child in (order, name, coords, action, interval):
+        for child in (order, name, self.active_badge, coords, action, interval):
             child.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setProperty("pointEnabled", point.enabled)
         self.setProperty("runningActive", False)
@@ -298,6 +359,7 @@ class PointRow(QWidget):
         if bool(self.property("runningActive")) == bool(active):
             return
         self.setProperty("runningActive", bool(active))
+        self.active_badge.setVisible(bool(active))
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()
@@ -308,7 +370,7 @@ class TargetPreview(QWidget):
         super().__init__(parent)
         self.point = None
         self.coord_mapper = None
-        self.setFixedHeight(66)
+        self.setFixedHeight(56)
 
     def set_point(self, point, coord_mapper=None):
         self.point = point
@@ -318,17 +380,17 @@ class TargetPreview(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(QColor("#dfe7d9")))
-        painter.setBrush(QColor("#f1f4ed"))
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QPen(QColor("#DFE3EA"), 1))
+        painter.setBrush(QColor("#F3F5F8"))
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.drawRoundedRect(rect, 8, 8)
         screens = QApplication.screens()
         if not screens:
             return
         bounds = screens[0].geometry()
         for screen in screens[1:]:
             bounds = bounds.united(screen.geometry())
-        scale = min((rect.width() - 26) / bounds.width(), (rect.height() - 22) / bounds.height())
+        scale = min((rect.width() - 28) / bounds.width(), (rect.height() - 18) / bounds.height())
         origin = QPointF(rect.center().x() - bounds.width() * scale / 2,
                          rect.center().y() - bounds.height() * scale / 2)
         for screen in screens:
@@ -336,8 +398,9 @@ class TargetPreview(QWidget):
             monitor = QRectF(origin.x() + (geo.x() - bounds.x()) * scale,
                              origin.y() + (geo.y() - bounds.y()) * scale,
                              geo.width() * scale, geo.height() * scale)
-            painter.setBrush(QColor("#fbfcf8"))
-            painter.drawRoundedRect(monitor, 3, 3)
+            painter.setPen(QPen(QColor("#CFD5DF"), 1))
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.drawRoundedRect(monitor, 4, 4)
         if self.point and (getattr(self.point, "action_kind", "click") or "click") in ("click", "wheel"):
             from Util.Screen import physical_to_logical
             if self.coord_mapper and self.coord_mapper.requires_window:
@@ -350,62 +413,98 @@ class TargetPreview(QWidget):
             logical = physical_to_logical(px, py)
             x = origin.x() + (logical.x() - bounds.x()) * scale
             y = origin.y() + (logical.y() - bounds.y()) * scale
-            painter.setPen(QPen(QColor("#67934d"), 1.2))
-            painter.setBrush(QColor("#2479a353"))
-            painter.drawEllipse(QPointF(x, y), 7, 7)
-            painter.drawLine(QPointF(x - 11, y), QPointF(x + 11, y))
-            painter.drawLine(QPointF(x, y - 11), QPointF(x, y + 11))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(0, 102, 204, 34))
+            painter.drawEllipse(QPointF(x, y), 9.5, 9.5)
+            painter.setPen(QPen(QColor("#0066CC"), 1.4))
+            painter.setBrush(QColor(0, 102, 204, 52))
+            painter.drawEllipse(QPointF(x, y), 5.5, 5.5)
+            painter.drawLine(QPointF(x - 10, y), QPointF(x + 10, y))
+            painter.drawLine(QPointF(x, y - 10), QPointF(x, y + 10))
 
 
 class FloatingControlWindow(QWidget):
+    """Liquid-Glass inspired dark translucent floating control capsule."""
+
     def __init__(self, owner):
         super().__init__(None, Qt.Tool | Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
         self.owner = owner
         self.drag_offset = None
         self.setWindowTitle("点巡 · 悬浮控制")
         self.setObjectName("floatingWindow")
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setStyleSheet(WORKBENCH_STYLE)
-        self.setFixedSize(820, 68)
+        self.setFixedSize(824, 60)
+
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 10, 12, 10)
-        layout.setSpacing(10)
-        layout.addWidget(label("点巡", "floatBrand"))
+        layout.setContentsMargins(14, 9, 12, 9)
+        layout.setSpacing(9)
+
+        self.status_dot = label("●", "floatDot")
+        self.status_dot.setFixedWidth(14)
+        self.status_dot.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.status_dot)
+
         self.profile_combo = QComboBox()
-        self.profile_combo.setObjectName("plainCombo")
-        self.profile_combo.setMinimumWidth(100)
-        self.profile_combo.setMaximumWidth(145)
+        self.profile_combo.setObjectName("hudCombo")
+        self.profile_combo.setMinimumWidth(98)
+        self.profile_combo.setMaximumWidth(130)
         self.profile_combo.setToolTip("快速切换连点方案")
         self.profile_combo.activated.connect(self._on_profile_selected)
         layout.addWidget(self.profile_combo)
 
         self.var_combo = QComboBox()
-        self.var_combo.setObjectName("plainCombo")
+        self.var_combo.setObjectName("hudCombo")
         self.var_combo.setMinimumWidth(92)
-        self.var_combo.setMaximumWidth(135)
+        self.var_combo.setMaximumWidth(124)
         self.var_combo.setToolTip("快速切换场景变量（运行中可实时热切换方案）")
         self.var_combo.activated.connect(self._on_var_selected)
         self.var_combo.hide()
         layout.addWidget(self.var_combo)
 
+        sep = QFrame()
+        sep.setObjectName("hudDivider")
+        sep.setFixedSize(1, 24)
+        layout.addWidget(sep)
+
         copy_layout = QVBoxLayout()
-        copy_layout.setSpacing(2)
-        self.status_label = label("准备就绪", "runtimeTitle")
+        copy_layout.setContentsMargins(0, 0, 0, 0)
+        copy_layout.setSpacing(1)
+        self.status_label = label("准备就绪", "hudTitle")
         self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.detail_label = label("", "mutedText")
+        self.detail_label = label("", "hudDetail")
         self.detail_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         copy_layout.addWidget(self.status_label)
         copy_layout.addWidget(self.detail_label)
         layout.addLayout(copy_layout, 1)
-        self.start_button = button("开始", "play", "primaryButton")
-        self.stop_button = button("停止", "stop", "dangerButton")
-        self.expand_button = button("工作台", "window")
-        layout.addWidget(self.start_button)
+
+        self.stop_button = button("停止", "stop", "hudDanger")
+        self.start_button = button("开始", "play", "hudPrimary")
+        self.start_button.setMinimumWidth(112)
+        self.expand_button = button("工作台", "window", "hudGhost")
         layout.addWidget(self.stop_button)
+        layout.addWidget(self.start_button)
         layout.addWidget(self.expand_button)
+
         self.start_button.clicked.connect(owner.toggle_multiclick_start)
         self.stop_button.clicked.connect(owner.stop_multiclick)
         self.expand_button.clicked.connect(owner.restore_workbench)
         self._quick_var_name = ""
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        outer = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        path = QPainterPath()
+        path.addRoundedRect(outer, 16, 16)
+        # Translucent dark obsidian capsule approximating Liquid Glass functional layer
+        painter.fillPath(path, QColor(28, 32, 40, 244))
+        # Subtle outer hairline rim + top specular edge highlight
+        painter.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+        painter.drawPath(path)
+        inner_top = QRectF(outer.left() + 14, outer.top() + 1.0, outer.width() - 28, 1.0)
+        painter.setPen(QPen(QColor(255, 255, 255, 58), 1.0))
+        painter.drawLine(inner_top.topLeft(), inner_top.topRight())
 
     def _on_profile_selected(self, index):
         name = self.profile_combo.itemData(index)
@@ -432,7 +531,6 @@ class FloatingControlWindow(QWidget):
         del blocker
         self.profile_combo.setEnabled(self.owner.profile_list_widget.isEnabled())
 
-        # Quick variable preset dropdown (usable even while running!)
         var_name, presets = self.owner.primary_quick_variable()
         self._quick_var_name = var_name
         if var_name and presets:
@@ -452,6 +550,15 @@ class FloatingControlWindow(QWidget):
             self.var_combo.show()
         else:
             self.var_combo.hide()
+
+        self.status_dot.setText(self.owner.runtime_dot.text())
+        state_name = str(self.owner.status_capsule.property("statusState") or "ready")
+        dot_color = {
+            "error": "#FF6961",
+            "running": "#32D74B",
+            "paused": "#FFD60A",
+        }.get(state_name, "#5AC8FA")
+        self.status_dot.setStyleSheet(f"color: {dot_color}; background: transparent;")
 
         self.status_label.setText(self.owner.runtime_title.text())
         self.status_label.setToolTip(self.owner.runtime_title.text())
@@ -487,96 +594,171 @@ def build_workbench(owner):
     owner.setStyleSheet(WORKBENCH_STYLE)
     owner.centralwidget = QWidget(owner)
     owner.setCentralWidget(owner.centralwidget)
+
     root = QVBoxLayout(owner.centralwidget)
     root.setContentsMargins(0, 0, 0, 0)
     root.setSpacing(0)
+
+    # --- Unified Top Toolbar (Apple macOS Toolbar Pattern) ---
+    # Leading: Sidebar toggle + Active Profile Title + Save status + Profile Menu
+    # Center:  Live Telemetry Status Capsule (never lost at window bottom!)
+    # Trailing: Update pill + Log + Float + Inspector toggle | Stop + Primary Start
     header = QFrame()
     header.setObjectName("appHeader")
-    header.setFixedHeight(64)
+    header.setFixedHeight(58)
     header_layout = QHBoxLayout(header)
-    header_layout.setContentsMargins(18, 0, 20, 0)
-    brand = QWidget()
-    brand.setFixedWidth(166)
-    brand_layout = QHBoxLayout(brand)
-    brand_layout.setContentsMargins(0, 0, 0, 0)
-    mark = label("")
-    mark.setPixmap(icon("logo", "#ffffff").pixmap(22, 22))
-    mark.setAlignment(Qt.AlignCenter)
-    mark.setObjectName("brandMark")
-    mark.setFixedSize(30, 30)
-    brand_layout.addWidget(mark)
-    brand_copy = QVBoxLayout()
-    brand_copy.setSpacing(0)
-    owner.title_label = label("点巡", "brandLabel")
-    owner.subtitle_label = label("自动点击工作台", "brandSubtitle")
-    owner.title_label.setFixedHeight(25)
-    owner.subtitle_label.setFixedHeight(12)
-    brand_copy.setAlignment(Qt.AlignVCenter)
-    brand_copy.addWidget(owner.title_label)
-    brand_copy.addWidget(owner.subtitle_label)
-    brand_layout.addLayout(brand_copy)
-    brand_layout.addStretch()
-    header_layout.addWidget(brand)
-    owner.breadcrumb_label = label("工作台   ›   自动点击", "breadcrumb")
-    header_layout.addWidget(owner.breadcrumb_label, 1)
+    header_layout.setContentsMargins(12, 7, 14, 7)
+    header_layout.setSpacing(8)
+
+    owner.bt_toggle_sidebar = button("", "sidebar", "toolbarIcon", "显示 / 隐藏侧边栏 (Ctrl+Alt+S)")
+    owner.bt_toggle_sidebar.setFixedSize(32, 32)
+    owner.bt_toggle_sidebar.setCheckable(True)
+    owner.bt_toggle_sidebar.setChecked(True)
+    header_layout.addWidget(owner.bt_toggle_sidebar)
+
+    title_group = QVBoxLayout()
+    title_group.setContentsMargins(2, 0, 0, 0)
+    title_group.setSpacing(1)
+    title_row = QHBoxLayout()
+    title_row.setContentsMargins(0, 0, 0, 0)
+    title_row.setSpacing(6)
+    owner.workbench_task_title = label("默认方案", "taskTitle")
+    owner.workbench_task_title.setMaximumWidth(210)
+    owner.title_label = owner.workbench_task_title
+    owner.save_status_label = label("✓ 已保存", "saveStatus")
+    title_row.addWidget(owner.workbench_task_title)
+    title_row.addWidget(owner.save_status_label)
+    owner.breadcrumb_label = label("自动点击", "breadcrumb")
+    owner.subtitle_label = owner.breadcrumb_label
+    title_group.addLayout(title_row)
+    title_group.addWidget(owner.breadcrumb_label)
+    header_layout.addLayout(title_group)
+
+    owner.bt_profile_more = button("", "dots", "toolbarIcon", "方案操作（复制、重命名、导出、删除）")
+    owner.bt_profile_more.setFixedSize(30, 30)
+    header_layout.addWidget(owner.bt_profile_more)
+
+    header_layout.addStretch(1)
+
+    # Center Signature Element: Live Telemetry Status Capsule
+    owner.status_capsule = QFrame()
+    owner.status_capsule.setObjectName("statusCapsule")
+    owner.status_capsule.setProperty("statusState", "ready")
+    owner.status_capsule.setFixedHeight(42)
+    owner.status_capsule.setMinimumWidth(250)
+    owner.status_capsule.setMaximumWidth(400)
+    capsule_layout = QHBoxLayout(owner.status_capsule)
+    capsule_layout.setContentsMargins(12, 4, 14, 4)
+    capsule_layout.setSpacing(9)
+    owner.runtime_dot = label("●", "runtimeDot")
+    owner.runtime_dot.setFixedWidth(14)
+    owner.runtime_dot.setAlignment(Qt.AlignCenter)
+    capsule_layout.addWidget(owner.runtime_dot)
+    runtime_copy = QVBoxLayout()
+    runtime_copy.setContentsMargins(0, 0, 0, 0)
+    runtime_copy.setSpacing(1)
+    owner.runtime_title = label("等待添加点位", "runtimeTitle")
+    owner.runtime_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    owner.tnumrd = owner.runtime_title
+    owner.runtime_detail = label("添加并启用一个点位后即可开始", "runtimeDetail")
+    owner.runtime_detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    runtime_copy.addWidget(owner.runtime_title)
+    runtime_copy.addWidget(owner.runtime_detail)
+    capsule_layout.addLayout(runtime_copy, 1)
+    header_layout.addWidget(owner.status_capsule, 2)
+
+    header_layout.addStretch(1)
+
+    # Trailing Utility + Primary Transport Controls
     owner.bt_update_notice = button("发现新版本", "up", "updatePill", "点击查看新版本详情并前往下载")
     owner.bt_update_notice.hide()
-    owner.bt_workbench_log = button("运行记录", "log", "ghostButton")
-    owner.bt_workbench_export = button("导出方案", "copy", "ghostButton")
-    owner.bt_workbench_float = button("悬浮模式", "window")
+    owner.bt_workbench_log = button("记录", "log", "toolbarButton", "查看运行记录")
+    owner.bt_workbench_float = button("悬浮", "float", "toolbarButton", "切换至悬浮控制胶囊")
+    owner.bt_toggle_inspector = button("", "inspector", "toolbarIcon", "显示 / 隐藏右侧检查器 (Ctrl+Alt+I)")
+    owner.bt_toggle_inspector.setFixedSize(32, 32)
+    owner.bt_toggle_inspector.setCheckable(True)
+    owner.bt_toggle_inspector.setChecked(True)
+
+    owner.bt_multiclick_stop = button("停止  F8", "stop", "dangerButton")
+    owner.bt_multiclick_start = button("开始运行  F7", "play", "primaryButton")
+    owner.bt_multiclick_start.setMinimumWidth(124)
+
     header_layout.addWidget(owner.bt_update_notice)
     header_layout.addWidget(owner.bt_workbench_log)
-    header_layout.addWidget(owner.bt_workbench_export)
     header_layout.addWidget(owner.bt_workbench_float)
+    header_layout.addWidget(owner.bt_toggle_inspector)
+    header_layout.addWidget(_toolbar_divider())
+    header_layout.addWidget(owner.bt_multiclick_stop)
+    header_layout.addWidget(owner.bt_multiclick_start)
     root.addWidget(header)
 
+    # --- Main Stacked Pages (Workbench / Script Recorder) ---
     owner.pages = QStackedWidget()
     owner.click_tab = QWidget()
     owner.script_tab = QWidget()
     owner.pages.addWidget(owner.click_tab)
     owner.pages.addWidget(owner.script_tab)
     root.addWidget(owner.pages, 1)
+
     body = QHBoxLayout(owner.click_tab)
     body.setContentsMargins(0, 0, 0, 0)
     body.setSpacing(0)
+
+    owner.workbench_splitter = QSplitter(Qt.Horizontal)
+    owner.workbench_splitter.setObjectName("workbenchSplitter")
+    owner.workbench_splitter.setHandleWidth(1)
+    owner.workbench_splitter.setChildrenCollapsible(False)
+    body.addWidget(owner.workbench_splitter)
+
+    # --- Pane 1: Collapsible Sidebar (macOS Source List, top-aligned per HIG) ---
     sidebar = QFrame()
     sidebar.setObjectName("profileSidebar")
-    sidebar.setFixedWidth(196)
+    sidebar.setMinimumWidth(196)
+    sidebar.setMaximumWidth(280)
+    owner.sidebar_frame = sidebar
     side = QVBoxLayout(sidebar)
-    side.setContentsMargins(12, 22, 12, 16)
+    side.setContentsMargins(12, 14, 12, 14)
     side.setSpacing(8)
+
     heading = QHBoxLayout()
-    heading.addWidget(label("我的方案", "fieldLabel"))
+    heading.setContentsMargins(4, 0, 0, 0)
+    heading.addWidget(label("方案", "sideSectionTitle"))
     heading.addStretch()
     owner.bt_profile_new = button("", "plus", "iconButton", "新建方案")
-    owner.bt_profile_new.setFixedSize(28, 28)
+    owner.bt_profile_new.setFixedSize(26, 26)
     heading.addWidget(owner.bt_profile_new)
     side.addLayout(heading)
+
     owner.profile_list_widget = QListWidget()
     owner.profile_list_widget.setObjectName("profileList")
     owner.profile_list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    owner.profile_list_widget.setSpacing(2)
     side.addWidget(owner.profile_list_widget)
 
-    # Dynamic sidebar area: onboarding hint when empty, quick-variable / scene card when active.
-    owner.side_guide_box = QWidget()
+    # Contextual guidance or quick scene variable card (upper-middle, never bottom-trapped)
+    owner.side_guide_box = QFrame()
+    owner.side_guide_box.setObjectName("sideSceneCard")
     guide_layout = QVBoxLayout(owner.side_guide_box)
-    guide_layout.setContentsMargins(0, 0, 0, 0)
+    guide_layout.setContentsMargins(11, 10, 11, 10)
     guide_layout.setSpacing(4)
     guide_layout.addWidget(label("从一个点位开始", "sideHeading"))
-    guide_layout.addWidget(label("添加位置，设置间隔，\n验证后即可运行。", "sideNote"))
+    guide_note = label("添加坐标或动作，设好节奏后点击右上角运行。", "sideNote")
+    guide_note.setWordWrap(True)
+    guide_layout.addWidget(guide_note)
     side.addWidget(owner.side_guide_box)
 
     owner.side_scene_card = QFrame()
     owner.side_scene_card.setObjectName("sideSceneCard")
     scene_layout = QVBoxLayout(owner.side_scene_card)
-    scene_layout.setContentsMargins(10, 10, 10, 10)
+    scene_layout.setContentsMargins(11, 10, 11, 10)
     scene_layout.setSpacing(6)
-    owner.side_scene_title = label("快捷场景变量", "fieldLabel")
+    owner.side_scene_title = label("快捷场景变量", "sideHeading")
     owner.side_scene_summary = label("", "sideNote")
     owner.side_scene_summary.setWordWrap(True)
     owner.side_var_key = QComboBox()
-    owner.side_var_key.setObjectName("plainCombo")
+    owner.side_var_key.setObjectName("sidebarCombo")
     owner.side_var_val = QComboBox()
+    owner.side_var_val.setObjectName("sidebarCombo")
     owner.side_var_val.setEditable(True)
     owner.side_var_val.setToolTip("直接选择预设值或回车输入新值（运行中可实时切换）")
     scene_layout.addWidget(owner.side_scene_title)
@@ -586,46 +768,56 @@ def build_workbench(owner):
     owner.side_scene_card.hide()
     side.addWidget(owner.side_scene_card)
 
-    side.addStretch(1)
-    owner.bt_profile_import = button("导入方案", "copy", "sideButton")
-    owner.bt_scene_rules = button("变量与切换规则", "settings", "sideButton")
-    owner.bt_script_page = button("脚本录制与运行", "mouse", "sideButton")
-    owner.bt_settings = button("快捷键与运行设置", "key", "sideButton")
-    owner.bt_help = button("使用说明", "help", "sideButton")
-    for item in (owner.bt_profile_import, owner.bt_scene_rules, owner.bt_script_page, owner.bt_settings, owner.bt_help):
-        side.addWidget(item)
-    body.addWidget(sidebar)
+    side_sep = QFrame()
+    side_sep.setObjectName("sideDivider")
+    side_sep.setFixedHeight(1)
+    side.addSpacing(4)
+    side.addWidget(side_sep)
+    side.addSpacing(2)
 
-    workspace = QWidget()
-    work = QVBoxLayout(workspace)
-    work.setContentsMargins(0, 0, 0, 0)
-    work.setSpacing(0)
-    columns = QHBoxLayout()
-    columns.setSpacing(0)
+    tools_heading = QHBoxLayout()
+    tools_heading.setContentsMargins(4, 0, 0, 0)
+    tools_heading.addWidget(label("工作区与工具", "sideSectionTitle"))
+    tools_heading.addStretch()
+    side.addLayout(tools_heading)
+
+    owner.bt_scene_rules = button("变量与切换规则", "rules", "sideButton")
+    owner.bt_script_page = button("脚本录制与运行", "mouse", "sideButton")
+    owner.bt_settings = button("运行与快捷键设置", "key", "sideButton")
+    owner.bt_help = button("使用说明", "help", "sideButton")
+    for item in (owner.bt_scene_rules, owner.bt_script_page, owner.bt_settings):
+        side.addWidget(item)
+
+    io_row = QHBoxLayout()
+    io_row.setContentsMargins(0, 2, 0, 0)
+    io_row.setSpacing(6)
+    owner.bt_profile_import = button("导入", "import", "sideCompactButton", "从 JSON5 文件导入方案")
+    owner.bt_workbench_export = button("导出", "export", "sideCompactButton", "将当前方案导出为 JSON5")
+    io_row.addWidget(owner.bt_profile_import, 1)
+    io_row.addWidget(owner.bt_workbench_export, 1)
+    side.addLayout(io_row)
+    side.addWidget(owner.bt_help)
+
+    # Stretch at bottom so critical controls never sit near the window's bottom edge (HIG Sidebars)
+    side.addStretch(1)
+    owner.workbench_splitter.addWidget(sidebar)
+
+    # --- Pane 2: Action Sequence Canvas ---
     editor = QWidget()
+    editor.setObjectName("editorCanvas")
+    editor.setMinimumWidth(470)
+    owner.editor_frame = editor
     edit = QVBoxLayout(editor)
-    edit.setContentsMargins(24, 24, 18, 12)
+    edit.setContentsMargins(20, 14, 20, 12)
     edit.setSpacing(10)
-    edit.addWidget(label("POINT AUTOMATION", "eyebrow"))
-    title_line = QHBoxLayout()
-    owner.workbench_task_title = label("默认方案", "taskTitle")
-    owner.workbench_task_title.setMaximumWidth(400)
-    owner.save_status_label = label("已保存", "saveStatus")
-    owner.bt_profile_more = button("", "dots", "iconButton", "方案操作")
-    owner.bt_profile_more.setFixedSize(28, 28)
-    title_line.addWidget(owner.workbench_task_title)
-    title_line.addWidget(owner.save_status_label)
-    title_line.addStretch()
-    title_line.addWidget(owner.bt_profile_more)
-    edit.addLayout(title_line)
-    edit.addWidget(label("按设定节奏，重复完成一组点击与自动化动作。", "mutedText"))
+
+    # Inline Canvas Action Strip (subordinate to toolbar's single primary Run button)
     toolbar = QHBoxLayout()
-    owner.bt_multiclick_pick = button("添加点位  F4", "plus", "primaryButton")
+    toolbar.setSpacing(8)
+    owner.bt_multiclick_pick = button("添加点位  F4", "plus", "secondaryAccentButton")
     owner.bt_multiclick_mark = button("预览点位", "target")
-    owner.bt_point_more = button("", "dots", "iconButton", "更多添加与批量操作")
-    owner.bt_point_more.setFixedSize(30, 32)
-    owner.bt_undo = button("", "undo", "iconButton", "撤销编辑 · Ctrl+Z")
-    owner.bt_undo.setFixedSize(30, 32)
+    owner.bt_point_more = button("更多动作", "dots", tooltip="添加键盘/滚轮/文本/脚本或批量修改")
+    owner.bt_undo = button("撤销", "undo", "ghostButton", "撤销编辑 · Ctrl+Z")
     toolbar.addWidget(owner.bt_multiclick_pick)
     toolbar.addWidget(owner.bt_multiclick_mark)
     toolbar.addWidget(owner.bt_point_more)
@@ -633,11 +825,12 @@ def build_workbench(owner):
     toolbar.addWidget(owner.bt_undo)
     edit.addLayout(toolbar)
 
+    # Grouped Execution Options Pill Bar
     options = QFrame()
     options.setObjectName("runOptions")
     options_outer = QVBoxLayout(options)
-    options_outer.setContentsMargins(0, 6, 0, 6)
-    options_outer.setSpacing(4)
+    options_outer.setContentsMargins(12, 8, 10, 8)
+    options_outer.setSpacing(6)
 
     options_layout = QHBoxLayout()
     options_layout.setContentsMargins(0, 0, 0, 0)
@@ -652,9 +845,10 @@ def build_workbench(owner):
                         ("点击次数", "clicks"), ("运行时长", "duration"), ("组合条件", "custom")):
         owner.choice_run_limit.addItem(text, value)
     owner.spin_run_limit = QSpinBox()
+    owner.spin_run_limit.setObjectName("compactSpin")
     owner.spin_run_limit.setRange(1, 9999999)
     owner.spin_run_limit.setButtonSymbols(QAbstractSpinBox.NoButtons)
-    owner.spin_run_limit.setMaximumWidth(90)
+    owner.spin_run_limit.setMaximumWidth(82)
     owner.choice_coord_mode = QComboBox()
     owner.choice_coord_mode.setObjectName("plainCombo")
     for value, text in COORD_MODE_LABELS.items():
@@ -662,89 +856,107 @@ def build_workbench(owner):
     owner.choice_coord_mode.setToolTip("选择绝对屏幕坐标，或绑定目标窗口使用相对/等比坐标")
     owner.check_auto_switch = QCheckBox("按规则切换")
     owner.check_auto_switch.setToolTip("启用后，运行时会根据变量、前台窗口、时段或像素颜色自动切换方案")
-    owner.bt_run_options = button("", "settings", "iconButton", "运行设置")
+    owner.bt_run_options = button("", "settings", "iconButton", "打开运行设置")
     owner.bt_run_options.setFixedSize(28, 28)
-    options_layout.addWidget(label("执行", "fieldLabel"))
+
+    options_layout.addWidget(label("执行", "optionLabel"))
     options_layout.addWidget(owner.choice_multiclick_mode)
     options_layout.addSpacing(4)
-    options_layout.addWidget(label("结束", "fieldLabel"))
+    options_layout.addWidget(label("结束", "optionLabel"))
     options_layout.addWidget(owner.choice_run_limit)
     options_layout.addWidget(owner.spin_run_limit)
     options_layout.addSpacing(4)
-    options_layout.addWidget(label("坐标", "fieldLabel"))
+    options_layout.addWidget(label("坐标", "optionLabel"))
     options_layout.addWidget(owner.choice_coord_mode)
     options_layout.addStretch()
     options_layout.addWidget(owner.check_auto_switch)
     options_layout.addWidget(owner.bt_run_options)
     options_outer.addLayout(options_layout)
 
-    # Compact bound-window bar (only visible when coord_mode != "screen")
+    # Contextual bound-window row (visible when coord_mode != "screen")
     owner.window_bind_bar = QWidget()
+    owner.window_bind_bar.setObjectName("windowBindBar")
     wb_layout = QHBoxLayout(owner.window_bind_bar)
-    wb_layout.setContentsMargins(0, 2, 0, 0)
+    wb_layout.setContentsMargins(0, 4, 0, 0)
     wb_layout.setSpacing(8)
     owner.window_bind_label = label("未绑定目标窗口", "smallNote")
     owner.window_bind_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
     owner.bt_pick_window = button("拾取目标窗口", "window")
-    owner.bt_pick_window.setMaximumHeight(26)
-    wb_layout.addWidget(label("目标窗口", "fieldLabel"))
+    owner.bt_pick_window.setMaximumHeight(28)
+    wb_layout.addWidget(label("目标窗口", "optionLabel"))
     wb_layout.addWidget(owner.window_bind_label, 1)
     wb_layout.addWidget(owner.bt_pick_window)
     owner.window_bind_bar.hide()
     options_outer.addWidget(owner.window_bind_bar)
     edit.addWidget(options)
 
+    # Action Sequence Header
     list_head = QHBoxLayout()
-    list_head.setContentsMargins(8, 0, 34, 0)
-    owner.workbench_point_count = label("点位 / 坐标", "fieldLabel")
+    list_head.setContentsMargins(10, 2, 42, 0)
+    list_head.setSpacing(10)
+    owner.workbench_point_count = label("点位 / 动作", "listColumnHeader")
     list_head.addWidget(owner.workbench_point_count, 1)
-    action_head = label("动作", "fieldLabel")
-    action_head.setFixedWidth(86)
-    interval_head = label("间隔", "fieldLabel")
-    interval_head.setFixedWidth(84)
+    action_head = label("动作", "listColumnHeader")
+    action_head.setFixedWidth(120)
+    action_head.setAlignment(Qt.AlignCenter)
+    interval_head = label("间隔", "listColumnHeader")
+    interval_head.setFixedWidth(82)
+    interval_head.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
     list_head.addWidget(action_head)
     list_head.addWidget(interval_head)
     edit.addLayout(list_head)
+
     owner.point_stack = QStackedWidget()
     owner.point_list_widget = DraggablePointList()
     owner.point_list_widget.setObjectName("pointList")
-    owner.point_list_widget.setSpacing(3)
+    owner.point_list_widget.setSpacing(4)
     owner.point_list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
     owner.empty_page = QWidget()
     empty_layout = QVBoxLayout(owner.empty_page)
+    empty_layout.setSpacing(8)
     empty_layout.addStretch()
     empty_symbol = label("")
-    empty_symbol.setPixmap(icon("target", "#7e9670").pixmap(44, 44))
+    empty_symbol.setPixmap(icon("target", "#0066CC").pixmap(44, 44))
     empty_symbol.setAlignment(Qt.AlignCenter)
     empty_layout.addWidget(empty_symbol)
-    empty_layout.addWidget(label("添加第一个点位", "emptyTitle"), 0, Qt.AlignCenter)
-    empty_layout.addWidget(label("选好位置或动作，再设置执行节奏。", "mutedText"), 0, Qt.AlignCenter)
-    owner.bt_empty_add = button("添加点位", "plus", "primaryButton")
+    empty_layout.addWidget(label("添加第一个自动化动作", "emptyTitle"), 0, Qt.AlignCenter)
+    empty_layout.addWidget(label("在屏幕上拾取点击位置，或从“更多动作”添加键盘、滚轮与文本。", "mutedText"), 0, Qt.AlignCenter)
+    owner.bt_empty_add = button("添加点位", "plus", "secondaryAccentButton")
+    empty_layout.addSpacing(4)
     empty_layout.addWidget(owner.bt_empty_add, 0, Qt.AlignCenter)
     empty_layout.addStretch(2)
     owner.point_stack.addWidget(owner.point_list_widget)
     owner.point_stack.addWidget(owner.empty_page)
     edit.addWidget(owner.point_stack, 1)
-    edit.addWidget(label("选择点位编辑参数 · 可拖拽调整顺序 · Delete 删除", "listFootnote"))
-    columns.addWidget(editor, 1)
 
+    edit.addWidget(label("选中行即可在右侧检查器编辑 · 拖拽行调整顺序 · Delete 删除选中项", "listFootnote"))
+    owner.workbench_splitter.addWidget(editor)
+
+    # --- Pane 3: Collapsible Grouped Inspector (macOS Inspector Cards) ---
     owner.inspector_scroll = QScrollArea()
     owner.inspector_scroll.setObjectName("inspectorScroll")
     owner.inspector_scroll.setWidgetResizable(True)
     owner.inspector_scroll.setFrameShape(QFrame.NoFrame)
-    owner.inspector_scroll.setFixedWidth(286)
+    owner.inspector_scroll.setMinimumWidth(292)
+    owner.inspector_scroll.setMaximumWidth(380)
+
     inspector = QWidget()
     inspector.setObjectName("inspector")
     inspect = QVBoxLayout(inspector)
-    inspect.setContentsMargins(18, 14, 18, 10)
-    inspect.setSpacing(6)
+    inspect.setContentsMargins(12, 10, 12, 10)
+    inspect.setSpacing(7)
+
     inspector_heading = QHBoxLayout()
-    inspector_heading.addWidget(label("点位属性", "inspectorTitle"))
+    inspector_heading.setContentsMargins(2, 0, 2, 0)
+    inspector_heading.addWidget(label("检查器", "inspectorTitle"))
     inspector_heading.addStretch()
     owner.inspector_badge = label("—", "pointBadge")
     inspector_heading.addWidget(owner.inspector_badge)
     inspect.addLayout(inspector_heading)
 
+    # Card 1: Action & Target
+    card_action, ca = _inspector_card("动作与目标")
     owner.edit_point_name = QLineEdit()
     owner.edit_point_name.setMaxLength(60)
     owner.choice_point_action_kind = QComboBox()
@@ -754,26 +966,25 @@ def build_workbench(owner):
     name_kind_row.setSpacing(8)
     name_kind_row.addWidget(field("名称", owner.edit_point_name), 3)
     name_kind_row.addWidget(field("动作类型", owner.choice_point_action_kind), 2)
-    inspect.addLayout(name_kind_row)
+    ca.addLayout(name_kind_row)
 
-    # Positional controls (click / wheel)
     owner.spin_point_x = QSpinBox()
     owner.spin_point_y = QSpinBox()
     for spin in (owner.spin_point_x, owner.spin_point_y):
         spin.setRange(-100000, 100000)
         spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
     owner.bt_repick_point = button("", "target", "iconButton", "在屏幕上重新拾取此点位坐标")
-    owner.bt_repick_point.setFixedSize(30, 32)
+    owner.bt_repick_point.setFixedSize(32, 32)
     owner.group_coords = QWidget()
+    owner.group_coords.setObjectName("fieldContainer")
     coord_pair = QHBoxLayout(owner.group_coords)
     coord_pair.setContentsMargins(0, 0, 0, 0)
     coord_pair.setSpacing(8)
     coord_pair.addWidget(field("X 坐标", owner.spin_point_x), 1)
     coord_pair.addWidget(field("Y 坐标", owner.spin_point_y), 1)
     coord_pair.addWidget(owner.bt_repick_point, 0, Qt.AlignBottom)
-    inspect.addWidget(owner.group_coords)
+    ca.addWidget(owner.group_coords)
 
-    # Click-specific controls
     owner.choice_point_button = QComboBox()
     owner.choice_point_type = QComboBox()
     for value, text in BUTTON_LABELS.items():
@@ -781,20 +992,19 @@ def build_workbench(owner):
     for value, text in CLICK_LABELS.items():
         owner.choice_point_type.addItem(text, value)
     owner.group_click = QWidget()
+    owner.group_click.setObjectName("fieldContainer")
     click_pair = QHBoxLayout(owner.group_click)
     click_pair.setContentsMargins(0, 0, 0, 0)
     click_pair.setSpacing(8)
     click_pair.addWidget(field("鼠标按键", owner.choice_point_button), 1)
     click_pair.addWidget(field("点击类型", owner.choice_point_type), 1)
-    inspect.addWidget(owner.group_click)
+    ca.addWidget(owner.group_click)
 
-    # Key-specific controls
     owner.edit_point_key = KeyCaptureEdit("点击后按下按键或组合键")
     owner.group_key = field("按键组合（点击录入）", owner.edit_point_key)
     owner.group_key.hide()
-    inspect.addWidget(owner.group_key)
+    ca.addWidget(owner.group_key)
 
-    # Wheel-specific controls
     owner.choice_wheel_dir = QComboBox()
     owner.choice_wheel_dir.addItem("向下滚动", -1)
     owner.choice_wheel_dir.addItem("向上滚动", 1)
@@ -803,28 +1013,29 @@ def build_workbench(owner):
     owner.spin_wheel_steps.setSuffix(" 格")
     owner.spin_wheel_steps.setButtonSymbols(QAbstractSpinBox.NoButtons)
     owner.group_wheel = QWidget()
+    owner.group_wheel.setObjectName("fieldContainer")
     wheel_pair = QHBoxLayout(owner.group_wheel)
     wheel_pair.setContentsMargins(0, 0, 0, 0)
     wheel_pair.setSpacing(8)
     wheel_pair.addWidget(field("滚轮方向", owner.choice_wheel_dir), 1)
     wheel_pair.addWidget(field("滚动步数", owner.spin_wheel_steps), 1)
     owner.group_wheel.hide()
-    inspect.addWidget(owner.group_wheel)
+    ca.addWidget(owner.group_wheel)
 
-    # Text-specific controls
     owner.edit_point_text = QLineEdit()
     owner.edit_point_text.setPlaceholderText("输入要自动键入的文字内容")
     owner.group_text = field("输入文本（不覆盖剪贴板）", owner.edit_point_text)
     owner.group_text.hide()
-    inspect.addWidget(owner.group_text)
+    ca.addWidget(owner.group_text)
 
-    # Script-specific controls
     owner.choice_point_script = QComboBox()
     owner.group_script = field("执行录制脚本", owner.choice_point_script)
     owner.group_script.hide()
-    inspect.addWidget(owner.group_script)
+    ca.addWidget(owner.group_script)
+    inspect.addWidget(card_action)
 
-    # Timing & humanization controls
+    # Card 2: Timing & Humanization
+    card_timing, ct = _inspector_card("节奏与拟真")
     owner.spin_point_min = QSpinBox()
     owner.spin_point_max = QSpinBox()
     for spin in (owner.spin_point_min, owner.spin_point_max):
@@ -835,7 +1046,7 @@ def build_workbench(owner):
     interval_pair.setSpacing(8)
     interval_pair.addWidget(field("最小间隔", owner.spin_point_min), 1)
     interval_pair.addWidget(field("最大间隔", owner.spin_point_max), 1)
-    inspect.addLayout(interval_pair)
+    ct.addLayout(interval_pair)
 
     owner.spin_point_jitter = QSpinBox()
     owner.spin_point_jitter.setRange(0, 500)
@@ -848,6 +1059,7 @@ def build_workbench(owner):
     owner.spin_point_hold.setButtonSymbols(QAbstractSpinBox.NoButtons)
     owner.spin_point_hold.setToolTip("按下保持时间，0 表示按下后立即抬起")
     owner.group_humanize = QWidget()
+    owner.group_humanize.setObjectName("fieldContainer")
     hum_pair = QHBoxLayout(owner.group_humanize)
     hum_pair.setContentsMargins(0, 0, 0, 0)
     hum_pair.setSpacing(8)
@@ -855,161 +1067,773 @@ def build_workbench(owner):
     owner.field_point_hold = field("按下时长", owner.spin_point_hold)
     hum_pair.addWidget(owner.field_point_jitter, 1)
     hum_pair.addWidget(owner.field_point_hold, 1)
-    inspect.addWidget(owner.group_humanize)
+    ct.addWidget(owner.group_humanize)
 
-    interval_note = label("两值相同则固定间隔，不同时随机等待。", "smallNote")
+    interval_note = label("相同则固定间隔，不同则随机等待。", "smallNote")
     interval_note.setWordWrap(True)
-    inspect.addWidget(interval_note)
+    ct.addWidget(interval_note)
+    inspect.addWidget(card_timing)
 
-    owner.group_preview = QWidget()
-    preview_layout = QVBoxLayout(owner.group_preview)
-    preview_layout.setContentsMargins(0, 0, 0, 0)
-    preview_layout.setSpacing(4)
-    preview_layout.addWidget(label("目标位置示意", "sectionLabel"))
+    # Card 3: Target Preview Map
+    owner.group_preview, cp = _inspector_card("屏幕位置示意")
     owner.target_preview = TargetPreview()
-    preview_layout.addWidget(owner.target_preview)
-    preview_layout.addWidget(label("桌面位置示意 · 预览点位可查看屏幕标记", "smallNote"))
+    cp.addWidget(owner.target_preview)
     inspect.addWidget(owner.group_preview)
 
+    # Inspector Row Operations (uniform sizing per HIG Buttons › Style)
     owner.bt_inspector_test = button("测试此动作", "target")
     inspect.addWidget(owner.bt_inspector_test)
-    row = QHBoxLayout()
+
+    row_move = QHBoxLayout()
+    row_move.setSpacing(8)
     owner.bt_point_up = button("上移", "up")
     owner.bt_point_down = button("下移", "down")
-    row.addWidget(owner.bt_point_up)
-    row.addWidget(owner.bt_point_down)
-    inspect.addLayout(row)
-    row = QHBoxLayout()
-    owner.bt_point_copy = button("复制", "copy")
-    owner.bt_point_delete = button("删除点位", name="dangerLink")
-    row.addWidget(owner.bt_point_copy)
-    row.addWidget(owner.bt_point_delete)
-    inspect.addLayout(row)
-    inspect.addStretch()
-    owner.inspector_scroll.setWidget(inspector)
-    columns.addWidget(owner.inspector_scroll)
-    work.addLayout(columns, 1)
+    row_move.addWidget(owner.bt_point_up, 1)
+    row_move.addWidget(owner.bt_point_down, 1)
+    inspect.addLayout(row_move)
 
-    runtime = QFrame()
-    runtime.setObjectName("runtimeBar")
-    runtime.setFixedHeight(70)
-    runtime_layout = QHBoxLayout(runtime)
-    runtime_layout.setContentsMargins(24, 8, 22, 8)
-    runtime_layout.setSpacing(10)
-    owner.runtime_dot = label("●", "runtimeDot")
-    runtime_layout.addWidget(owner.runtime_dot)
-    runtime_copy = QVBoxLayout()
-    runtime_copy.setSpacing(3)
-    owner.runtime_title = label("等待添加点位", "runtimeTitle")
-    owner.runtime_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-    owner.tnumrd = owner.runtime_title
-    owner.runtime_detail = label("添加并启用一个点位后即可开始", "runtimeDetail")
-    owner.runtime_detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-    runtime_copy.addWidget(owner.runtime_title)
-    runtime_copy.addWidget(owner.runtime_detail)
-    runtime_layout.addLayout(runtime_copy, 1)
-    owner.bt_multiclick_stop = button("停止  F8", "stop", "dangerButton")
-    owner.bt_multiclick_start = button("开始运行  F7", "play", "primaryButton")
-    owner.bt_multiclick_start.setMinimumWidth(134)
-    runtime_layout.addWidget(owner.bt_multiclick_stop)
-    runtime_layout.addWidget(owner.bt_multiclick_start)
-    work.addWidget(runtime)
-    body.addWidget(workspace, 1)
+    row_edit = QHBoxLayout()
+    row_edit.setSpacing(8)
+    owner.bt_point_copy = button("复制", "copy")
+    owner.bt_point_delete = button("删除点位", name="dangerButton")
+    row_edit.addWidget(owner.bt_point_copy, 1)
+    row_edit.addWidget(owner.bt_point_delete, 1)
+    inspect.addLayout(row_edit)
+
+    inspect.addStretch(1)
+    owner.inspector_scroll.setWidget(inspector)
+    owner.workbench_splitter.addWidget(owner.inspector_scroll)
+
+    owner.workbench_splitter.setStretchFactor(0, 0)
+    owner.workbench_splitter.setStretchFactor(1, 1)
+    owner.workbench_splitter.setStretchFactor(2, 0)
+    owner.workbench_splitter.setSizes([226, 696, 318])
 
 
 WORKBENCH_STYLE = """
-QMainWindow, QDialog, QWidget { background: #ffffff; color: #27302a; font-family: "Microsoft YaHei UI", "Segoe UI"; font-size: 12px; }
+/* === Apple HIG Calibrated Instrument Tokens ===
+ * Canvas: #FFFFFF | Sidebar: #F3F4F6 | Inspector: #F6F7F9 | Toolbar: #F8F9FB
+ * Ink: #1D1D1F (16.8:1) | Secondary: #4A515B (8.0:1) | Caption: #59616D (6.3:1)
+ * Accent: #0066CC (5.57:1 w/ white) | Active: #146C38 | Destructive: #C62828 (5.62:1)
+ */
+QMainWindow, QDialog, QWidget {
+    background: #FFFFFF;
+    color: #1D1D1F;
+    font-family: "Microsoft YaHei UI", "Segoe UI";
+    font-size: 13px;
+}
 QLabel { background: transparent; border: 0; }
-QFrame#appHeader { border-bottom: 1px solid #e5eae3; }
-QLabel#brandMark { background: #23734d; border-radius: 7px; }
-QLabel#brandLabel { font-size: 18px; font-weight: 700; color: #244c34; }
-QLabel#brandSubtitle { font-size: 8px; letter-spacing: 2px; color: #8e9b88; }
-QLabel#breadcrumb { color: #6e7c6b; }
-QLabel#eyebrow { font-size: 9px; letter-spacing: 1.5px; color: #8b9b80; }
-QLabel#taskTitle { font-size: 24px; font-weight: 600; }
-QLabel#saveStatus { color: #8f9d85; font-size: 10px; }
-QLabel#fieldLabel { color: #8b987f; font-size: 10px; }
-QLabel#mutedText, QLabel#runtimeDetail { color: #929e88; font-size: 11px; }
-QLabel#smallNote, QLabel#listFootnote { color: #98a38d; font-size: 10px; }
-QLabel#sideHeading { color: #71816a; font-size: 11px; padding-top: 14px; border-top: 1px solid #e2e8dc; }
-QLabel#sideNote { color: #8a9580; font-size: 10px; padding-top: 2px; }
-QLabel#inspectorTitle { font-size: 12px; font-weight: 600; }
-QLabel#pointBadge { color: #809573; background: #edf3e8; border-radius: 4px; padding: 3px 7px; font-size: 10px; }
-QLabel#sectionLabel { color: #8d9b80; font-size: 10px; padding-top: 8px; border-top: 1px solid #e6ecdf; }
-QLabel#pointOrder, QLabel#pointCoordinates { color: #91a086; font-size: 10px; }
-QLabel#pointName { font-size: 12px; font-weight: 500; }
-QLabel#pointAction { color: #728267; font-size: 11px; }
-QLabel#pointInterval { color: #607455; font-size: 11px; }
-QLabel#runtimeTitle { font-size: 12px; font-weight: 500; }
-QLabel#runtimeDot { color: #6e9461; font-size: 10px; }
-QLabel#emptyTitle { font-size: 14px; color: #596d4c; padding-top: 12px; }
-QLabel#floatBrand { font-size: 18px; font-weight: 700; color: #23734d; }
-QFrame#profileSidebar, QFrame#profileSidebar QWidget { background: #f7f8f5; }
-QFrame#profileSidebar { border-right: 1px solid #e5ebe1; }
-QFrame#sideSceneCard { background: #eef4ea; border: 1px solid #dbe6d4; border-radius: 7px; }
-QFrame#sideSceneCard QLabel { background: transparent; }
-QFrame#sideSceneCard QComboBox { background: #ffffff; min-height: 26px; }
-QWidget#inspector, QScrollArea#inspectorScroll { background: #fcfdf9; border-left: 1px solid #e7ece1; }
-QFrame#inspector, QFrame#inspector QWidget { background: #fcfdf9; }
-QFrame#inspector { border: 1px solid #e7ece1; border-radius: 6px; }
-QFrame#inspector QLineEdit, QFrame#inspector QComboBox, QFrame#inspector QSpinBox, QFrame#inspector QDoubleSpinBox, QFrame#inspector QPushButton { background: #ffffff; }
-QFrame#inspector QListWidget { background: #ffffff; border: 1px solid #e3eadd; border-radius: 5px; padding: 3px; }
-QFrame#runtimeBar { border-top: 1px solid #e3eadd; background: #ffffff; }
-QFrame#runOptions { border-top: 1px solid #e9ede5; border-bottom: 1px solid #e9ede5; background: #fcfdfb; }
-QWidget#pointRow { background: transparent; border-radius: 6px; }
-QWidget#pointRow[pointEnabled="false"] QLabel { color: #a6af9d; }
-QWidget#pointRow[runningActive="true"] { background: #e3f3e6; border-left: 3px solid #23734d; }
-QWidget#pointRow[runningActive="true"] QLabel#pointName { color: #195638; font-weight: 600; }
-QWidget#floatingWindow { border: 1px solid #d2dfcc; border-radius: 8px; }
-QListWidget { border: 0; outline: 0; background: transparent; }
-QListWidget#profileList::item { color: #65745e; min-height: 32px; padding: 6px 8px; border-radius: 6px; }
-QListWidget#profileList::item:selected { background: #e8f0e5; color: #28633e; font-weight: 600; }
-QListWidget#pointList::item { color: #27302a; border: 1px solid transparent; border-bottom-color: #edf0e8; border-radius: 6px; padding: 2px 4px; }
-QListWidget#pointList::item:selected { background: #edf5e8; border-color: #c2d7b7; color: #1f4b32; }
-QListWidget#pointList::item:hover { background: #f7faf4; }
-QPushButton { min-height: 30px; border: 1px solid #dce3d6; border-radius: 5px; padding: 0 11px; background: #ffffff; color: #42523b; }
-QPushButton:hover { background: #f4f8f0; border-color: #b9cbb0; }
-QPushButton:pressed { background: #eaf1e5; }
-QPushButton:focus { border-color: #729c5e; }
-QPushButton:disabled { color: #b1baaa; border-color: #e8ece3; background: #f7f8f4; }
-QPushButton#primaryButton { background: #23734d; border-color: #23734d; color: #ffffff; font-weight: 500; }
-QPushButton#primaryButton:hover { background: #1d6342; }
-QPushButton#primaryButton:disabled { background: #9eb9a5; border-color: #9eb9a5; color: #f0f5ee; }
-QPushButton#updatePill { background: #e8f4ea; border-color: #b5d5be; color: #1d5e3b; font-weight: 600; padding: 0 10px; }
-QPushButton#updatePill:hover { background: #daf0de; border-color: #8bc09a; }
-QPushButton#dangerButton { color: #af6257; border-color: #ead7d2; }
-QPushButton#dangerButton:disabled { color: #b4bcad; border-color: #e7ece2; background: #ffffff; }
-QPushButton#dangerLink { color: #b16e60; border-color: transparent; background: transparent; }
-QPushButton#ghostButton, QPushButton#sideButton, QPushButton#iconButton { border-color: transparent; background: transparent; }
-QPushButton#iconButton { min-height: 22px; padding: 0; }
+QWidget#fieldContainer, QWidget#windowBindBar { background: transparent; }
+
+/* Native Menu Bar (macOS-clean minimal top menu) */
+QMenuBar {
+    background: #F8F9FB;
+    color: #1D1D1F;
+    border-bottom: 1px solid #E6E8EE;
+    padding: 2px 8px;
+    font-size: 12.5px;
+}
+QMenuBar::item {
+    background: transparent;
+    padding: 4px 10px;
+    border-radius: 5px;
+}
+QMenuBar::item:selected, QMenuBar::item:pressed {
+    background: #E5E9F0;
+    color: #1D1D1F;
+}
+QMenu {
+    background: #FFFFFF;
+    color: #1D1D1F;
+    border: 1px solid #D5DAE2;
+    border-radius: 8px;
+    padding: 5px;
+    font-size: 13px;
+}
+QMenu::item {
+    padding: 6px 24px 6px 12px;
+    border-radius: 5px;
+}
+QMenu::item:selected {
+    background: #0066CC;
+    color: #FFFFFF;
+}
+QMenu::item:disabled {
+    color: #8C94A0;
+}
+QMenu::separator {
+    height: 1px;
+    background: #E6E8EE;
+    margin: 4px 8px;
+}
+
+/* Unified Top Toolbar */
+QFrame#appHeader {
+    background: #F8F9FB;
+    border-bottom: 1px solid #E2E5EC;
+}
+QFrame#toolbarDivider { background: #D8DCE3; }
+
+QLabel#taskTitle {
+    font-size: 16px;
+    font-weight: 600;
+    color: #1D1D1F;
+}
+QLabel#saveStatus {
+    color: #59616D;
+    font-size: 11.5px;
+}
+QLabel#breadcrumb {
+    color: #59616D;
+    font-size: 11.5px;
+}
+
+/* Signature Center Telemetry Capsule */
+QFrame#statusCapsule {
+    background: #FFFFFF;
+    border: 1px solid #DCE0E8;
+    border-radius: 10px;
+}
+QFrame#statusCapsule[statusState="running"] {
+    background: #EEF9F2;
+    border-color: #A7DCBA;
+}
+QFrame#statusCapsule[statusState="paused"] {
+    background: #FFF9EC;
+    border-color: #EBD197;
+}
+QFrame#statusCapsule[statusState="error"] {
+    background: #FEF2F2;
+    border-color: #F2B8B5;
+}
+QLabel#runtimeDot {
+    color: #157A3D;
+    font-size: 12px;
+    font-weight: 700;
+}
+QLabel#runtimeTitle {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1D1D1F;
+}
+QLabel#runtimeDetail {
+    font-size: 11.5px;
+    color: #59616D;
+}
+
+/* Split View Thin Divider */
+QSplitter#workbenchSplitter::handle {
+    background: #E2E5EC;
+}
+QSplitter#workbenchSplitter::handle:hover {
+    background: #B9C2D0;
+}
+
+/* Typography Hierarchy (Zero sub-11.5px micro-text) */
+QLabel#sideSectionTitle, QLabel#cardHeading, QLabel#listColumnHeader {
+    color: #59616D;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+QLabel#fieldLabel, QLabel#optionLabel {
+    color: #4A515B;
+    font-size: 11.5px;
+    font-weight: 500;
+}
+QLabel#mutedText {
+    color: #4A515B;
+    font-size: 12.5px;
+}
+QLabel#smallNote, QLabel#listFootnote, QLabel#sideNote {
+    color: #59616D;
+    font-size: 11.5px;
+}
+QLabel#sideHeading {
+    color: #1D1D1F;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+QLabel#inspectorTitle {
+    font-size: 14px;
+    font-weight: 600;
+    color: #1D1D1F;
+}
+QLabel#pointBadge {
+    color: #004A99;
+    background: #E6F0FC;
+    border: 1px solid #C8DDF8;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+    font-size: 11.5px;
+    font-weight: 600;
+}
+QLabel#sectionLabel {
+    color: #4A515B;
+    font-size: 12px;
+    font-weight: 600;
+    padding-top: 8px;
+    border-top: 1px solid #E5E8EE;
+}
+QLabel#emptyTitle {
+    font-size: 16px;
+    font-weight: 600;
+    color: #1D1D1F;
+    padding-top: 6px;
+}
+QLabel#errorMessage {
+    color: #B71C1C;
+    background: #FEF2F2;
+    border: 1px solid #F2B8B5;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+}
+
+/* Sidebar Surface */
+QFrame#profileSidebar {
+    background: #F3F4F6;
+}
+QFrame#sideDivider {
+    background: #E0E3EA;
+}
+QFrame#sideSceneCard {
+    background: #FFFFFF;
+    border: 1px solid #E2E5EC;
+    border-radius: 10px;
+}
+QComboBox#sidebarCombo {
+    background: #F7F8FA;
+    border: 1px solid #D5DAE2;
+    border-radius: 6px;
+    min-height: 28px;
+    padding: 0 8px;
+    color: #1D1D1F;
+    font-size: 12.5px;
+}
+QComboBox#sidebarCombo:focus {
+    border: 1.5px solid #0066CC;
+    background: #FFFFFF;
+}
+
+QListWidget {
+    border: 0;
+    outline: 0;
+    background: transparent;
+}
+QListWidget#profileList::item {
+    color: #1D1D1F;
+    min-height: 30px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-size: 12.5px;
+}
+QListWidget#profileList::item:hover {
+    background: #E7EBF1;
+}
+QListWidget#profileList::item:selected {
+    background: #DCEBFF;
+    color: #004A99;
+    font-weight: 600;
+}
+
+/* Center Action Canvas & Execution Strip */
+QWidget#editorCanvas {
+    background: #FFFFFF;
+}
+QFrame#runOptions {
+    background: #F6F7F9;
+    border: 1px solid #E5E8EE;
+    border-radius: 10px;
+}
+QFrame#runOptions QSpinBox#compactSpin {
+    background: #FFFFFF;
+    border: 1px solid #D1D5DD;
+    border-radius: 6px;
+    min-height: 26px;
+    padding: 0 7px;
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+    font-size: 12.5px;
+}
+
+/* Point Sequence Rows */
+QListWidget#pointList::item {
+    color: #1D1D1F;
+    background: #FFFFFF;
+    border: 1px solid #EAECEF;
+    border-radius: 9px;
+    padding: 1px 2px;
+}
+QListWidget#pointList::item:hover {
+    background: #F7F9FC;
+    border-color: #D2D9E3;
+}
+QListWidget#pointList::item:selected {
+    background: #EBF4FF;
+    border-color: #84B8F4;
+    color: #1D1D1F;
+}
+QWidget#pointRow {
+    background: transparent;
+    border-radius: 8px;
+}
+QLabel#pointOrder {
+    color: #59616D;
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+    font-size: 12px;
+    font-weight: 600;
+}
+QLabel#pointName {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #1D1D1F;
+}
+QLabel#pointCoordinates {
+    color: #59616D;
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+    font-size: 11.5px;
+}
+QLabel#pointAction {
+    color: #374151;
+    background: #EEF1F5;
+    border: 1px solid #E2E6EC;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+}
+QLabel#pointInterval {
+    color: #1D1D1F;
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+    font-size: 12.5px;
+    font-weight: 500;
+}
+QLabel#runningBadge {
+    color: #146C38;
+    background: #DDF4E5;
+    border: 1px solid #9BD6B0;
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QWidget#pointRow[pointEnabled="false"] QLabel {
+    color: #707884;
+}
+QWidget#pointRow[pointEnabled="false"] QLabel#pointAction {
+    background: #F3F4F6;
+    color: #707884;
+}
+QWidget#pointRow[runningActive="true"] {
+    background: #E9F7EE;
+    border-left: 3px solid #146C38;
+}
+QWidget#pointRow[runningActive="true"] QLabel#pointName {
+    color: #146C38;
+}
+
+/* Inspector Grouped Cards */
+QScrollArea#inspectorScroll, QWidget#inspector {
+    background: #F6F7F9;
+}
+QFrame#inspectorCard {
+    background: #FFFFFF;
+    border: 1px solid #E5E8EE;
+    border-radius: 10px;
+}
+QFrame#inspectorCard QLineEdit,
+QFrame#inspectorCard QComboBox,
+QFrame#inspectorCard QSpinBox,
+QFrame#inspectorCard QDoubleSpinBox {
+    background: #FFFFFF;
+    min-height: 28px;
+}
+QWidget#inspector QPushButton {
+    min-height: 28px;
+}
+
+/* Dialog Inset Inspector Frame (SceneRulesDialog) */
+QFrame#inspector {
+    background: #F7F8FA;
+    border: 1px solid #E2E5EC;
+    border-radius: 10px;
+}
+QFrame#inspector QLineEdit,
+QFrame#inspector QComboBox,
+QFrame#inspector QSpinBox,
+QFrame#inspector QDoubleSpinBox {
+    background: #FFFFFF;
+}
+QFrame#inspector QListWidget {
+    background: #FFFFFF;
+    border: 1px solid #DCE0E8;
+    border-radius: 8px;
+    padding: 4px;
+}
+
+/* Push Buttons & Roles */
+QPushButton {
+    min-height: 30px;
+    border: 1px solid #D1D5DD;
+    border-radius: 7px;
+    padding: 0 12px;
+    background: #FFFFFF;
+    color: #1D1D1F;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background: #F3F5F8;
+    border-color: #B4BCC8;
+}
+QPushButton:pressed {
+    background: #E7EBF1;
+}
+QPushButton:focus {
+    border: 1.5px solid #0066CC;
+}
+QPushButton:disabled {
+    color: #8C94A0;
+    border-color: #E5E8EE;
+    background: #F6F7F9;
+}
+
+/* Single Primary Action Role (Cobalt Accent, 5.57:1 contrast) */
+QPushButton#primaryButton {
+    background: #0066CC;
+    border: 1px solid #0066CC;
+    color: #FFFFFF;
+    font-weight: 600;
+}
+QPushButton#primaryButton:hover {
+    background: #0055B3;
+    border-color: #0055B3;
+}
+QPushButton#primaryButton:pressed {
+    background: #004499;
+}
+QPushButton#primaryButton:disabled {
+    background: #A9C6E8;
+    border-color: #A9C6E8;
+    color: #FFFFFF;
+}
+
+/* Subordinate Accent Action (Canvas Add Button) */
+QPushButton#secondaryAccentButton {
+    background: #EDF5FF;
+    border: 1px solid #B8D6F8;
+    color: #004FA3;
+    font-weight: 600;
+}
+QPushButton#secondaryAccentButton:hover {
+    background: #DCEBFF;
+    border-color: #8DBDF5;
+}
+QPushButton#secondaryAccentButton:pressed {
+    background: #CCE2FC;
+}
+QPushButton#secondaryAccentButton:disabled {
+    background: #F4F6F9;
+    border-color: #E2E5EC;
+    color: #8C94A0;
+}
+
+/* Update Notice Pill */
+QPushButton#updatePill {
+    background: #E8F2FF;
+    border: 1px solid #A8CCF7;
+    color: #0051A8;
+    font-weight: 600;
+    padding: 0 10px;
+}
+QPushButton#updatePill:hover {
+    background: #D9EAFF;
+}
+
+/* Destructive Role */
+QPushButton#dangerButton {
+    color: #C62828;
+    background: #FFFFFF;
+    border: 1px solid #ECCACA;
+}
+QPushButton#dangerButton:hover {
+    background: #FEF2F2;
+    border-color: #E0A3A3;
+    color: #B71C1C;
+}
+QPushButton#dangerButton:disabled {
+    color: #9AA2AE;
+    border-color: #E5E8EE;
+    background: #F8F9FB;
+}
+QPushButton#dangerLink {
+    color: #C62828;
+    border-color: transparent;
+    background: transparent;
+}
+QPushButton#dangerLink:hover {
+    background: #FEF2F2;
+}
+
+/* Toolbar, Sidebar & Ghost Buttons */
+QPushButton#toolbarButton, QPushButton#toolbarIcon, QPushButton#ghostButton, QPushButton#iconButton {
+    border: 1px solid transparent;
+    background: transparent;
+    color: #374151;
+}
+QPushButton#toolbarButton {
+    padding: 0 9px;
+    min-height: 30px;
+}
+QPushButton#toolbarIcon, QPushButton#iconButton {
+    min-height: 24px;
+    padding: 0;
+    border-radius: 7px;
+}
+QPushButton#toolbarIcon:checked {
+    background: #E6EAF0;
+}
+QPushButton#toolbarButton:hover, QPushButton#toolbarIcon:hover, QPushButton#ghostButton:hover, QPushButton#iconButton:hover {
+    background: #E8ECF2;
+}
+QPushButton#sideButton {
+    border: 1px solid transparent;
+    background: transparent;
+    text-align: left;
+    padding: 0 10px;
+    min-height: 32px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #2C333D;
+}
+QPushButton#sideButton:hover {
+    background: #E6EAF0;
+}
+QPushButton#sideCompactButton {
+    background: #FFFFFF;
+    border: 1px solid #D9DDE5;
+    border-radius: 7px;
+    min-height: 30px;
+    padding: 0 8px;
+    font-size: 12px;
+    color: #2C333D;
+}
+QPushButton#sideCompactButton:hover {
+    background: #ECEFF4;
+    border-color: #C0C7D4;
+}
 QPushButton::menu-indicator { image: none; width: 0; }
-QPushButton#sideButton { text-align: left; padding-left: 6px; font-size: 11px; color: #7e8b75; }
-QPushButton#ghostButton:hover, QPushButton#iconButton:hover, QPushButton#sideButton:hover { background: #edf3e7; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { min-height: 30px; padding: 0 8px; border: 1px solid #dce4d4; border-radius: 5px; background: #ffffff; color: #4b6040; }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #7fa06e; }
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color: #a7b19e; background: #f6f8f2; }
-QTabWidget::pane { border: 1px solid #e3eadd; border-radius: 6px; background: #ffffff; }
-QTabBar::tab { padding: 7px 16px; border: 1px solid transparent; border-bottom: 0; border-top-left-radius: 5px; border-top-right-radius: 5px; color: #6e7c6b; background: #f5f7f2; margin-right: 4px; }
-QTabBar::tab:selected { background: #ffffff; border-color: #e3eadd; color: #244c34; font-weight: 600; }
-QTableWidget { border: 1px solid #e3eadd; border-radius: 5px; gridline-color: #eef2e9; background: #ffffff; selection-background-color: #e8f0e5; selection-color: #28633e; }
-QHeaderView::section { background: #f7f8f5; color: #71816a; border: 0; border-bottom: 1px solid #e3eadd; padding: 6px 8px; font-size: 11px; }
-QComboBox#plainCombo { border: 0; background: transparent; min-height: 24px; font-size: 11px; }
-QComboBox::drop-down { border: 0; width: 20px; }
+
+/* Inputs & Pickers */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    min-height: 30px;
+    padding: 0 9px;
+    border: 1px solid #D1D5DD;
+    border-radius: 7px;
+    background: #FFFFFF;
+    color: #1D1D1F;
+    font-size: 12.5px;
+}
+QSpinBox, QDoubleSpinBox {
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border: 1.5px solid #0066CC;
+}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
+    color: #8C94A0;
+    background: #F4F5F8;
+    border-color: #E5E8EE;
+}
+QComboBox#plainCombo {
+    border: 1px solid #DCE0E8;
+    background: #FFFFFF;
+    border-radius: 6px;
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: 12.5px;
+    color: #1D1D1F;
+}
+QComboBox#plainCombo:hover {
+    border-color: #B4BCC8;
+}
+QComboBox::drop-down { border: 0; width: 22px; }
 QComboBox::down-arrow { image: url(__DOWN_ICON__); width: 12px; height: 12px; }
-QSpinBox::up-button, QSpinBox::down-button { width: 16px; }
-QCheckBox { background: transparent; spacing: 7px; }
-QCheckBox::indicator { width: 12px; height: 12px; border: 1px solid #b6c3ab; border-radius: 2px; background: #ffffff; }
-QCheckBox::indicator:checked { background: #347245; border-color: #347245; image: url(__CHECK_ICON__); }
-QCheckBox::indicator:disabled { border-color: #d4decc; background: #eef2e9; }
-QCheckBox::indicator:checked:disabled { background: #9fb197; }
-QTextEdit { border: 1px solid #dfe6d7; border-radius: 6px; padding: 8px; background: #ffffff; selection-background-color: #d6e7cf; }
-QScrollBar:vertical { background: transparent; width: 6px; margin: 0; }
-QScrollBar::handle:vertical { background: #dce5d3; border-radius: 3px; min-height: 24px; }
+QComboBox QAbstractItemView {
+    background: #FFFFFF;
+    color: #1D1D1F;
+    border: 1px solid #CFD5DF;
+    border-radius: 7px;
+    padding: 4px;
+    selection-background-color: #0066CC;
+    selection-color: #FFFFFF;
+    outline: 0;
+}
+
+/* macOS Segmented Tab Bar */
+QTabWidget::pane {
+    border: 1px solid #E2E5EC;
+    border-radius: 10px;
+    background: #FFFFFF;
+    top: -1px;
+}
+QTabBar {
+    background: #ECEFF4;
+    border-radius: 8px;
+    padding: 3px;
+}
+QTabBar::tab {
+    padding: 6px 18px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: #4A515B;
+    background: transparent;
+    margin-right: 2px;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+QTabBar::tab:hover {
+    color: #1D1D1F;
+}
+QTabBar::tab:selected {
+    background: #FFFFFF;
+    border-color: #D5DAE2;
+    color: #1D1D1F;
+    font-weight: 600;
+}
+
+/* Tables & Headers */
+QTableWidget {
+    border: 1px solid #E2E5EC;
+    border-radius: 8px;
+    gridline-color: #ECEFF4;
+    background: #FFFFFF;
+    selection-background-color: #DCEBFF;
+    selection-color: #004A99;
+    font-size: 12.5px;
+}
+QHeaderView::section {
+    background: #F6F7F9;
+    color: #4A515B;
+    border: 0;
+    border-bottom: 1px solid #E2E5EC;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/* Checkboxes (14x14 rounded macOS style) */
+QCheckBox {
+    background: transparent;
+    spacing: 7px;
+    color: #1D1D1F;
+    font-size: 12.5px;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1.5px solid #B5BDC9;
+    border-radius: 4px;
+    background: #FFFFFF;
+}
+QCheckBox::indicator:hover {
+    border-color: #0066CC;
+}
+QCheckBox::indicator:checked {
+    background: #0066CC;
+    border-color: #0066CC;
+    image: url(__CHECK_ICON__);
+}
+QCheckBox::indicator:disabled {
+    border-color: #D9DDE5;
+    background: #F1F3F6;
+}
+QCheckBox::indicator:checked:disabled {
+    background: #9AC1EA;
+    border-color: #9AC1EA;
+}
+
+QPlainTextEdit, QTextEdit {
+    border: 1px solid #DCE0E8;
+    border-radius: 8px;
+    padding: 8px;
+    background: #FFFFFF;
+    color: #1D1D1F;
+    selection-background-color: #CBE1FA;
+    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI";
+    font-size: 12px;
+}
+QScrollBar:vertical { background: transparent; width: 7px; margin: 2px 0; }
+QScrollBar::handle:vertical { background: #CFD5DF; border-radius: 3px; min-height: 26px; }
+QScrollBar::handle:vertical:hover { background: #AEB7C5; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QToolTip { color: #465a3d; background: #f6faef; border: 1px solid #dce5d2; padding: 5px; }
+QToolTip {
+    color: #FFFFFF;
+    background: #1F242D;
+    border: 1px solid #353C49;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+}
+
+/* === Liquid-Glass Floating Control Capsule (Dark Frosted HUD) === */
+QWidget#floatingWindow { background: transparent; }
+QLabel#floatDot { font-size: 13px; font-weight: 700; color: #5AC8FA; }
+QLabel#hudTitle { font-size: 13px; font-weight: 600; color: #FFFFFF; }
+QLabel#hudDetail { font-size: 11.5px; color: #C5CDD8; }
+QFrame#hudDivider { background: #373E4B; }
+QComboBox#hudCombo {
+    background: #2A303B;
+    border: 1px solid #404856;
+    border-radius: 8px;
+    color: #FFFFFF;
+    min-height: 30px;
+    padding: 0 9px;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+QComboBox#hudCombo:hover {
+    background: #333A47;
+    border-color: #556072;
+}
+QComboBox#hudCombo::down-arrow { image: url(__DOWN_LIGHT_ICON__); width: 12px; height: 12px; }
+QPushButton#hudPrimary {
+    background: #0A6EE1;
+    border: 1px solid #2A86EE;
+    border-radius: 9px;
+    color: #FFFFFF;
+    min-height: 32px;
+    padding: 0 12px;
+    font-weight: 600;
+}
+QPushButton#hudPrimary:hover { background: #147BF0; }
+QPushButton#hudPrimary:disabled { background: #364B66; border-color: #3D5472; color: #9BB0C9; }
+QPushButton#hudDanger {
+    background: #2A2F38;
+    border: 1px solid #593A3A;
+    border-radius: 9px;
+    color: #FF8A80;
+    min-height: 32px;
+    padding: 0 10px;
+    font-weight: 500;
+}
+QPushButton#hudDanger:hover { background: #3D272B; border-color: #824B4B; }
+QPushButton#hudDanger:disabled { background: #242933; border-color: #343B47; color: #6E7787; }
+QPushButton#hudGhost {
+    background: #2A303B;
+    border: 1px solid #3D4554;
+    border-radius: 9px;
+    color: #E5E9F0;
+    min-height: 32px;
+    padding: 0 10px;
+    font-weight: 500;
+}
+QPushButton#hudGhost:hover { background: #353C49; border-color: #525C6E; }
 """
 
 _icon_root = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "workbench"
 WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__CHECK_ICON__", (_icon_root / "check.svg").as_posix())
 WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__DOWN_ICON__", (_icon_root / "chevron-down.svg").as_posix())
+WORKBENCH_STYLE = WORKBENCH_STYLE.replace("__DOWN_LIGHT_ICON__", (_icon_root / "chevron-down-light.svg").as_posix())
